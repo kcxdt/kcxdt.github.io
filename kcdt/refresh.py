@@ -59,7 +59,6 @@ def main():
         data["checks"] = run_checks(data)
     except Exception as e:
         print("checks failed, keeping the close build's:", e)
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     write_page(data)
     print(f"refreshed: {len(econ)} econ rows, {len(news)} headlines (empty = kept the last good copy)")
 

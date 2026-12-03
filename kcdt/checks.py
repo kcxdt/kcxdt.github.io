@@ -120,19 +120,28 @@ def run(data, today=None, now=None):
                                                                 f"拎唔到最新，顯示 {data['fng'].get('ts')} 嘅數值"))
 
     big = sorted((s for s in st if s.get("chg") is not None and abs(s["chg"]) >= 50), key=lambda s: -abs(s["chg"]))
-    add(0 if not big else 1, "單日升跌 50% 以上：" + ("冇" if not big else
-                                                  "、".join(f"{s['s']} {s['chg']:+.0f}%" for s in big[:6]) + "（請核對係咪拆股或數據錯誤）"))
+    unresolved = [s for s in big if not s.get("moveVerified")]
+    if unresolved or not big:
+        add(int(bool(unresolved)), "單日升跌 50% 以上：" + ("冇" if not unresolved else
+            "、".join(f"{s['s']} {s['chg']:+.2f}%" for s in unresolved) + "（兩日報價或拆股調整仍待核實）"))
+    for s in big:
+        proof = s.get("moveVerified")
+        if proof:
+            add(0, f"{s['s']} 大幅波動 · 收市價已核對 {s['chg']:+.2f}%"
+                f"（{proof['previous']} USD {proof['closes'][0]:g} → {proof['day']} USD {proof['closes'][1]:g}）",
+                "move:" + s["s"])
     bad = [s["s"] for s in st if not s.get("c") or s["c"] <= 0 or not 1 <= s.get("rsr", 0) <= 99]
     add(0 if not bad else 2, "價格同 RS 數值：" + ("正常" if not bad else f"{len(bad)} 隻異常，例如 {'、'.join(bad[:6])}"))
     flagged = sum(1 for s in st if set(s.get("ew") or []) & {"turn", "base"})
     add(0, f"EPS 增長百分比要小心睇（轉虧為盈或基數接近零）：{flagged} 隻，表入面有 ⚠ 標示")
 
     h = data["hist"][-1]
-    ok = h["score"] == sum(h["p"].values())
-    if data.get("tech"):
-        t = data["tech"]["hist"][-1]
-        ok = ok and t["score"] == sum(t["p"].values())
-    add(0 if ok else 2, "風險分摘要同 8 項指標明細：" + ("一致" if ok else "唔一致"))
+    if "p" in h:
+        records = [h] + ([data["tech"]["hist"][-1]] if data.get("tech") else [])
+        ok = all(r["score"] == sum(r["p"].values()) for r in records)
+        add(0 if ok else 2, "風險分完整性：" + ("已核對" if ok else "需核對"), "riskIntegrity")
+    else:
+        out.extend(c for c in data.get("checks", []) if c.get("k") == "riskIntegrity")
     # what the front page prints (市場重點, 市場寬度 bars, 50 日線 chart) must be the same number
     for key, hk, name in (("ndx", "n50", "Nasdaq-100"), ("usa", "b50", "全美股")):
         b = data["breadth"][key]

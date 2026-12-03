@@ -16,7 +16,7 @@ from .checks import run as run_checks
 from .compute import build, kc_technical, stock_pages, wants_fundamentals
 from .mkt import EARLY_CLOSES, HOLIDAYS, NY, close_minute, close_due, is_trading_day
 from .fetch import (earnings_calendar, earnings_dates, economic_calendar, fear_greed, fetch_prices, fundamentals,
-                    headlines, nasdaq_recent_gaps, nasdaq_quarters, profiles, quarter_behind, reported_after_fetch, report_times, retry_due, universe)
+                    headlines, nasdaq_recent_gaps, nasdaq_quarters, profiles, review_large_moves, quarter_behind, reported_after_fetch, report_times, retry_due, universe)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "site"
@@ -64,9 +64,22 @@ def pack_stocks(data):
     return f"window.KCDT_STOCKS={body};if(window.stocksReady)stocksReady();"
 
 
+def public_risk_data(data):
+    """Drop component scores and thresholds from published data, including older snapshots."""
+    result = dict(data)
+    result.pop("rules", None)
+    if "hist" in result:
+        result["hist"] = [{k: v for k, v in day.items() if k not in {"p", "v"}} for day in result["hist"]]
+    if result.get("tech"):
+        result["tech"] = public_risk_data(result["tech"])
+    return result
+
+
 def write_page(data):
     """site/index.html (everything but the stock rows) and site/stocks.js, plus the static files the page loads."""
     write_static()  # also from the econ / pre-market refreshes, so a page that needs a new static file never ships without it
+    data = public_risk_data(data)
+    (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
 
@@ -120,13 +133,14 @@ def keep_history(data, folder):
     Returns (when the latest 盤前需知 was made, its New York date), or (None, None) if there is none yet."""
     folder = pathlib.Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{data['asof']}.json").write_text(json.dumps(snapshot(data), ensure_ascii=False, separators=(",", ":")),
+    (folder / f"{data['asof']}.json").write_text(json.dumps(public_risk_data(snapshot(data)), ensure_ascii=False, separators=(",", ":")),
                                                  encoding="utf-8")
     out = OUT / "h"
     out.mkdir(parents=True, exist_ok=True)
     days = sorted(f.stem for f in folder.glob("20*.json"))
     for d in days:
-        (out / f"{d}.json").write_bytes((folder / f"{d}.json").read_bytes())
+        old = json.loads((folder / f"{d}.json").read_text(encoding="utf-8"))
+        (out / f"{d}.json").write_text(json.dumps(public_risk_data(old), ensure_ascii=False), encoding="utf-8")
     (out / "index.json").write_text(json.dumps(days), encoding="utf-8")
     # 盤前需知 briefs (written by kcdt.premarket) are kept in the same folder under pm/
     pm, pm_out = folder / "pm", OUT / "pm"
@@ -271,6 +285,7 @@ def main():
         print("warm run: caches refreshed, nothing published")
         return
     data = build(px, all_meta, fund, fear_greed(ROOT / "cache" / "fear_greed.json"), earn, done, prof, ydates)
+    review_large_moves(data["stocks"], px["Close"], px["Close"]["^GSPC"].dropna().index)
     data["secStatus"] = supplement(data["stocks"], data["asof"], ROOT / "cache" / "sec_quarters.json")
     data["fcov"] = list(coverage(data["stocks"]))
     say(f"SEC quarters: {data['secStatus']}")
@@ -312,7 +327,6 @@ def main():
     data["checks"] = run_checks(data)
     for c in data["checks"]:
         print("check:", "ok" if c["lv"] == 0 else "LOOK" if c["lv"] == 1 else "PROBLEM", c["t"])
-    (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     write_page(data)
     write_stock_pages(stock_pages(px, data["stocks"]))
     if out:

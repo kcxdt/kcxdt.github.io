@@ -34,5 +34,31 @@ def test_outage_keeps_cache_and_boh_disclosure(tmp_path, monkeypatch):
     monkeypatch.setattr(sec.requests, "get", offline)
     row = dict(s="BOH", erep="2026-10-26", qend="2026-06-30", fst=True)
     status = sec.supplement([row], "2026-11-27", tmp_path / "cache.json")
+    assert (status["complete"], status["partial"], status["remaining"]) == (0, 1, 1)
     assert status["unavailable"] and row["eq"] == 24.2 and row["fst"]
     assert row["secQuarter"]["metrics"]["eps"]["url"] == sec.BOH_RELEASE
+
+
+def test_new_report_gets_first_lookup_before_prior_quarter_retry(tmp_path, monkeypatch):
+    import json
+    path = tmp_path / "sec.json"
+    now = 1800000000
+    report = "2026-11-22"
+    path.write_text(json.dumps({"_directory":{"checked":now,"ids":{"NEW":1,"OLD":2,"FIRST":3}},
+                               "NEW":{"report":"2026-07-20","checked":now-60},
+                               "OLD":{"report":report,"checked":now-90000}}))
+    monkeypatch.setattr(sec.time,"time",lambda:now)
+    monkeypatch.setattr(sec.time,"sleep",lambda _:None)
+    calls = []
+    def missing(url, **kwargs):
+        cik = int(url.split("CIK")[1].split(".")[0])
+        calls.append(cik)
+        class Reply:
+            def raise_for_status(self): pass
+            def json(self): return {"cik":cik,"facts":{}}
+        return Reply()
+    monkeypatch.setattr(sec.requests,"get",missing)
+    rows=[dict(s=t,fst=True,erep=report if t!="FIRST" else "2026-11-01",qend="2026-06-30") for t in ("OLD","NEW","FIRST")]
+    status=sec.supplement(rows,"2026-12-02",path)
+    assert calls == [3,1,2]
+    assert status["remaining"] == 3 and all(r["secReason"]=="noQuarter" for r in rows)

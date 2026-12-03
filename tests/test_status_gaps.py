@@ -71,3 +71,39 @@ def test_partial_response_keeps_quarter(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "_one", lambda t: dict(mcap=25, qend="2026-06-30", epsq=[1.1]))
     rec = fetch.fundamentals(["ABC"], p, pause=0)["ABC"]
     assert (rec["qend"], rec["epsq"], rec["revq"], rec["mcap"]) == ("2026-09-30", [1.49], [200], 25)
+
+
+def test_large_move_requires_both_prices_volume_and_split_record(monkeypatch):
+    from types import SimpleNamespace
+    from kcdt import fetch
+    days = pd.to_datetime(["2026-12-01","2026-12-02"])
+    prices = pd.DataFrame({"JEM":[14.03,31.94]},index=days)
+    bars = [dict(date="12/01/2026",close="14.03",volume="55"),
+            dict(date="12/02/2026",close="31.94",volume="66")]
+    result = dict(data=dict(symbol="JEM",tradesTable=dict(rows=bars)))
+    monkeypatch.setattr(fetch.requests,"get",lambda *a,**kw: SimpleNamespace(raise_for_status=lambda:None,json=lambda:result))
+    actions = pd.DataFrame({"Stock Splits":[0.,0.]},index=days)
+    monkeypatch.setattr(fetch.yf,"Ticker",lambda _:SimpleNamespace(history=lambda **kw:actions))
+    def verified():
+        row = dict(s="JEM",chg=127.66)
+        fetch.review_large_moves([row],prices,days)
+        return bool(row.get("moveVerified"))
+    assert verified()
+    actions.iloc[1,0] = 2
+    assert not verified()
+    actions.iloc[1,0] = float("nan")
+    assert not verified()
+    actions.iloc[1,0] = 0
+    bars[1]["close"] = "30"
+    assert not verified()
+    bars[1].update(close="31.94",volume="N/A")
+    assert not verified()
+
+
+def test_public_history_keeps_scores_without_rules_or_components():
+    from kcdt.__main__ import public_risk_data
+    record = dict(d="2026-12-02",score=6,p={"x":1},v={"x":3},b50=58)
+    source = dict(rules=[{"y":20}],hist=[record],tech=dict(hist=[record],rules=[{"y":30}]))
+    result = public_risk_data(source)
+    assert result["hist"] == result["tech"]["hist"] == [dict(d="2026-12-02",score=6,b50=58)]
+    assert "rules" not in result and "rules" not in result["tech"] and "p" in record
