@@ -746,7 +746,7 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
     </section>
     <section aria-labelledby="h-temp">
       <div class="sechead"><h2 id="h-temp">大市、科技股同市場情緒</h2></div>
-      <p class="explain" style="margin:-6px 0 10px;font-size:14px">KCDT 趨勢風險分：<b>分數越高，觸發嘅風險條件越多。</b>低分 = 低風險，高分 = 風險較高（同 CNN 恐懼與貪婪指數方向相反）。8 條規則，正常 0、警戒半格、高風險一格，換算成 0–100。<b>係規則分數，唔係跌市機率。</b></p>
+      <p class="explain" style="margin:-6px 0 10px;font-size:14px">KCDT 趨勢風險分：<b>分數越高，觸發嘅風險條件越多。</b>低分 = 低風險，高分 = 風險較高（同 CNN 恐懼與貪婪指數方向相反）。<b>係規則分數，唔係跌市機率。</b></p>
       <div class="panic" id="panic" role="status" hidden></div>
       <div class="sumcards">
         <div id="thermo" style="display:contents"></div>
@@ -785,10 +785,6 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
           <tbody id="sectable"></tbody>
         </table>
       </div>
-    </section>
-    <section aria-labelledby="h-ind">
-      <div class="sechead"><h2 id="h-ind">風險分點計</h2><div class="controls tsel"></div></div>
-      <div class="panel" id="indsum" style="display:grid;gap:10px"></div>
     </section>
     <details class="more" id="morecharts">
       <summary><b>更多圖表</b> <span class="muted small">60 日趨勢風險分、Nasdaq-100 企均線比例、標普一年走勢</span></summary>
@@ -1110,10 +1106,6 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
       <div id="ab-repairs"></div>
       <div class="panel" id="ab-late" hidden></div>
     </section>
-    <section aria-labelledby="h-risk">
-      <div class="sechead"><h2 id="h-risk">風險分點計</h2></div>
-      <div class="panel how" id="ab-risk"></div>
-    </section>
     <section aria-labelledby="h-how2">
       <div class="sechead"><h2 id="h-how2">選股指標點計</h2></div>
       <div class="panel how" id="ab-how"></div>
@@ -1226,7 +1218,7 @@ function rebound(r){
     <p class="muted small">確認條件：QQQ 收市高過 20 日線，而且 20 日線高過 5 日前（即係向上）。</p>
     <details><summary>回測詳情</summary><p class="muted small">回測（2004–2026）：風險分仍然喺警戒／危險區時，用佢做「最少揸一半」嘅參考，2016 年後每年回報 13.7%→15.0%、最大跌幅 -21.4%→-18.9%。但唔好一亮就全倉：2008 年熊市幾次假反彈，咁做最大跌幅會去到 -40%。只供參考，唔係買賣建議。</p></details>`;
 }
-const P100 = s => Math.round(s*100/16); // 8 rules × 0–2 points, shown on a 0–100 scale
+const P100 = s => Math.round(s*100/16);
 const zoneOf = s => s<=4?['低風險','--cool']:s<=9?['警戒','--warm']:['高風險','--hot'];
 const ZH = D.sector_zh || {};
 const NS='http://www.w3.org/2000/svg';
@@ -1436,8 +1428,13 @@ const fStale = s => NEWFST ? !!s.fst : !!(s.erep && s.fts && s.erep>=s.fts);
 const qTxt = s => s.qend ? `${s.qend.slice(0,7)} 季` : '未知';
 const secSummary = s => Object.entries({eps:'EPS',revenue:'營收'}).map(([key,label])=>{
   const m=s.secQuarter.metrics[key];
-  return label+(m?(m.comparable?' 已更新':' 已公布，同比待補'):' 待補');
+  return label+(m?(m.comparable?' 已更新':m.prior===0?' 去年同期為零，同比不適用':' 已公布，去年同期待核實'):' 待補');
 }).join(' · ');
+const secReason = s => s.secQuarter?secSummary(s):({
+  queued:'今季輪候 SEC 核對',unavailable:'SEC 連線未完成',noCIK:'SEC 未對到公司代號',
+  identity:'SEC 公司識別待核實',noFacts:'SEC 未有可讀財報數列',
+  noQuarter:'未配對到合資格嘅新季營收或 EPS',cached:'上次核對未補齊，等候再查'
+}[s.secReason]||'');
 const staleTag = s => s.secQuarter ? `<span class="fstale" title="SEC · ${esc(s.secQuarter.end)}">${secSummary(s)}</span>` : fStale(s) ? `<span class="fstale" title="${s.erep} 出咗業績，但數據仲係截至 ${s.qend||'?'} 嗰季（最後成功擷取 ${s.fts}）。相隔最少 12 小時，輪到更新時再試，直到拎到新一季；用嚟篩選要小心">業績後待更新</span>` : '';
 // No price for the last session: the close before it is carried forward (up to 3 days), so there is no change, volume or
 // new high/low for the day, and those stocks are left out of the day's counts
@@ -1798,11 +1795,9 @@ function kcMoves(){
 const FNGZ=v=>v<25?0:v<45?1:v<=55?2:v<=75?3:4, FNGN=['極度恐懼','恐懼','中性','貪婪','極度貪婪'];
 function ovDelta(dp){
   const R=[], nw=t=>`<span class="nw">${t}</span>`, pp=d=>d===0?'同昨日一樣':`較昨日${d>0?'多':'少'} ${Math.abs(d)} 個百分點`;
-  const T=[{n:'大市',hist:D.hist,rules:D.rules}].concat(D.tech?[{n:'科技股',hist:D.tech.hist,rules:D.tech.rules}]:[]);
-  T.forEach(t=>{ const H=t.hist, d=P100(H[H.length-1].score)-P100(H[H.length-2].score), lc=lightChanges(t);
-    R.push({k:t.n, hot:lc.length>0||d!==0, v: lc.length
-      ? `${d===0?'':`風險分<span class="${d>0?'down':'up'}">${d>0?'升':'跌'} ${nw(Math.abs(d)+' 分')}</span>：`}${lc.map(c=>`「${c.r.n}」${nw(`${LIGHT[c.from]} → <b class="${c.to>c.from?'down':'up'}">${LIGHT[c.to]}</b>`)}`).join('；')}`
-      : `<span class="muted">${nw(t.rules.length+' 項燈號')}同前一日一樣</span>`}) });
+  const T=[{n:'大市',hist:D.hist}].concat(D.tech?[{n:'科技股',hist:D.tech.hist}]:[]);
+  T.forEach(t=>{const h=t.hist,d=P100(h[h.length-1].score)-P100(h[h.length-2].score);
+    R.push({k:t.n,hot:d!==0,v:d?`風險分${d>0?'升':'跌'} ${Math.abs(d)} 分`:'風險分同前一日一樣'})});
   if(READY){
     const M=kcMoves(), tks=l=>l.slice(0,4).map(tk).join(' ')+(l.length>4?` ${nw(`等 ${l.length} 隻`)}`:'');
     const sig=[M.cin.length&&`今日新增 ${nw(M.cin.length+' 隻候選')}${M.cin.length>3?'':'<span class="muted">（逐隻同原因見今日研究清單）</span>'}`, M.cout.length&&`跌出 ${nw(M.cout.length+' 隻')}：${tks(M.cout)}`].filter(Boolean);
@@ -1818,13 +1813,13 @@ function ovDelta(dp){
   if(vix&&vix.p){ const c=(vix.l/vix.p-1)*100; sh=sh||Math.abs(c)>=10; sent.push(`VIX ${nw(`${sgn(c,1)}%`)}`) }
   if(sent.length) R.push({k:'情緒', hot:sh, v:sent.join(' · ')});
   const hot=R.filter(r=>r.hot), show=hot.slice(0,3), rest=R.filter(r=>!show.includes(r)), li=r=>`<li><span>${r.k}</span><div>${r.v}</div></li>`;
-  const lc=T.flatMap(lightChanges);
+
   return `<article class="ov-card ov-delta"><div class="ov-lab">較昨日有咩變化 <small>${D.asof.slice(5)} 收市對上一個交易日</small></div>
     <ul>${show.length?show.map(li).join(''):`<li><span>今日</span><div class="muted">冇需要留意嘅變化：大市、科技股燈號冇轉，KC 條件冇股票因價格新入選或者跌出</div></li>`}</ul>
     ${rest.length?`<details class="ov-more"><summary>查看全部變化（仲有 ${rest.length} 項${hot.length>3?`，其中 ${hot.length-3} 項有變`:''}）</summary><ul class="ov-rest">${rest.map(li).join('')}</ul></details>`:''}
     <details class="ov-more"><summary>計算方法與資料限制</summary><ul class="small muted">
       <li>每行只寫變化；分數、百分比本身睇下面張卡。預設只顯示最多 3 項有變或者要留意嘅（轉燈、KC 條件、自選、參與度變 3 個百分點以上、情緒換區或 VIX 變 10% 以上）。</li>
-      <li>風險分係 8 個指標嘅規則分數（0–100），唔係跌市機率；分數升 = 風險高咗。</li>
+      <li>風險分係 趨勢指標（0–100），唔係跌市機率；分數升 = 風險高咗。</li>
       ${lc.map(c=>`<li>${c.t.n}：${lightTxt(c)}</li>`).join('')}
       <li>KC 條件 = 選股器嘅預設條件。「新入選／跌出」只計價格、均線、成交量呢啲技術條件變咗；基本面補齊或者換新一季先入選嘅，另外寫喺「資料更新」，唔係新訊號。</li>
       <li>只係數據整理，唔係買賣建議。</li></ul></details></article>`;
@@ -1890,7 +1885,7 @@ DRAW.overview = () => {
       <article class="ov-card"><div class="ov-lab">趨勢風險 <small>規則分數，唔係跌市機率</small></div><h3>${head}</h3>
         ${Z.map(z=>`<div class="ov-risk"><span>${z.n}</span><strong class="num">${z.p}<small> /100</small></strong><span class="ov-track"><b style="width:${z.p}%;background:var(${z.z[1]})"></b></span><span class="pill p${lvl(z)}">${z.z[0]}</span></div>`).join('')}
         <p class="explain">${EXP_RISK}</p>
-        <div class="ov-foot"><span>${Z.map(z=>`${z.n}${z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">點樣計 →</a></div></article>
+        <div class="ov-foot"><span>${Z.map(z=>`${z.n}${z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">睇大市 →</a></div></article>
       <article class="ov-card"><div class="ov-lab">市場參與度 <small>Nasdaq-100</small></div><div class="ov-num num">${n50.toFixed(1)}<small>%</small></div><p>企喺 50 日線上嘅股票</p><p class="explain">${EXP_B50(bn)}</p>
         <span class="ov-track big"><b style="width:${n50}%"></b></span>
         <div class="ov-foot"><span class="num">${bn.a50} ／ ${bn.n} 隻${dp==null?'':` · ${dp===0?'同昨日一樣':`較昨日${dp>0?'多':'少'} ${Math.abs(dp)} 個百分點`}`}</span><a href="#market">市場寬度 →</a></div></article>
@@ -1918,10 +1913,10 @@ DRAW.overview = () => {
 // ---------- 收市後分析 ----------
 // One page to read after the close. Same snapshot (D) and helpers as 大市 and 今日總覽; nothing here is intraday.
 DRAW.close = () => {
-  const T=[{n:'大市',hist:D.hist,rules:D.rules}]; if(D.tech) T.push({n:'科技股',hist:D.tech.hist,rules:D.tech.rules});
+  const T=[{n:'大市',hist:D.hist}]; if(D.tech) T.push({n:'科技股',hist:D.tech.hist});
   const lvl=s=>s<=4?0:s<=9?1:2;
   const Z=T.map(t=>{const H=t.hist, b=H[H.length-1], a=H[H.length-2]; return {t, p:P100(b.score), d:P100(b.score)-P100(a.score), z:zoneOf(b.score), l:lvl(b.score)}});
-  const lc=T.flatMap(lightChanges);
+
   const B=D.breadth.usa||D.breadth.all, bn=D.breadth.ndx, n50=ndx50(), pc=(x,n)=>n?(x/n*100).toFixed(1):'—';
   const SE=[...(D.sectors||[])].filter(x=>x.d1!=null).sort((a,b)=>b.d1-a.d1), mx=Math.max(...SE.map(x=>Math.abs(x.d1)),0.01);
   const F=D.fng, vix=(D.idx||[]).find(x=>x.n==='VIX');
@@ -1934,7 +1929,7 @@ DRAW.close = () => {
       <article class="ov-card"><div class="ov-lab">趨勢風險 <small>規則分數，唔係跌市機率</small></div>
         ${Z.map(z=>`<div class="ov-risk"><span>${z.t.n}</span><strong class="num">${z.p}<small> /100</small></strong><span class="ov-track"><b style="width:${z.p}%;background:var(${z.z[1]})"></b></span><span class="pill p${z.l}">${z.z[0]}</span></div>`).join('')}
         <p class="explain">${EXP_RISK}</p>
-        <div class="ov-foot"><span>${Z.map(z=>`${z.t.n}${z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">點樣計 →</a></div></article>
+        <div class="ov-foot"><span>${Z.map(z=>`${z.t.n}${z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">睇大市 →</a></div></article>
       <article class="ov-card"><div class="ov-lab">市場寬度 <small>${D.breadth.usa?'全美股':'指數成份股'} ${nfmt(B.n)} 隻</small></div>
         <div class="ov-num num"><span class="up">${nfmt(B.adv)}</span><small> 升 ／ </small><span class="down">${nfmt(B.dec)}</span><small> 跌</small></div>
         <p>企 50 日線上 ${pc(B.a50,B.n)}% · 企 200 日線上 ${pc(B.a200,B.n)}%<br>52 週新高 ${nfmt(B.nh)} 隻 · 新低 ${nfmt(B.nl)} 隻</p><p class="explain">市場寬度 = 幾多股票升、幾多跌，同幾多收市高過自己 50／200 日平均價；越多 = 升市越多股票參與。</p>
@@ -1944,8 +1939,6 @@ DRAW.close = () => {
         <p>CNN 恐懼與貪婪指數（0 至 100：愈低愈恐懼）${F&&F.prev!=null?`<br>前一日 ${Math.round(F.prev)}`:''}</p>
         <div class="ov-foot"><span class="num">${vix?`VIX ${f(vix.l)}（前收市 ${f(vix.p)}）`:''}</span><a href="#market">睇走勢 →</a></div></article>
     </div>
-    ${lc.length?`<section class="panel"><h3 style="margin-bottom:8px">今日轉燈 <span class="muted small">${lc.length} 項指標換咗燈號</span></h3><ul class="cl-list">${lc.map(c=>`<li>${c.t.n}：${lightTxt(c)}</li>`).join('')}</ul></section>`
-      :'<section class="panel"><h3>今日轉燈</h3><p class="muted small" style="margin-top:6px">風險分嘅指標燈號同前一日一樣，冇轉燈。</p></section>'}
     <div class="cl-2">
       <article class="panel"><h3 style="margin-bottom:8px">指數收市</h3><div class="tablewrap"><table><thead><tr><th>指數</th><th class="r">收市</th><th class="r">前收市</th><th class="r">升跌</th><th class="r">升跌 %</th></tr></thead><tbody>${(D.idx||[]).map(x=>{const ch=x.l-x.p, pp=x.p?ch/x.p*100:null, v=x.n==='VIX';
         return `<tr><td>${esc(x.n)}</td><td class="r num">${f(x.l)}</td><td class="r num">${f(x.p)}</td><td class="r num ${v?'':cls(ch)}">${sgn(ch,2)}</td><td class="r num ${v?'':cls(ch)}">${sgn(pp,2)}%</td></tr>`}).join('')}</tbody></table></div>
@@ -1959,15 +1952,14 @@ DRAW.close = () => {
 
 // ---------- 大市 ----------
 DRAW.market = () => {
-  const T = {spx:{key:'spx',n:'大市風險分',sub:'S&P 500',hist:D.hist,rules:D.rules}};
-  if(D.tech) T.ndx={key:'ndx',n:'科技股風險分',sub:'Nasdaq-100',hist:D.tech.hist,rules:D.tech.rules};
+  const T = {spx:{key:'spx',n:'大市風險分',sub:'S&P 500',hist:D.hist}};
+  if(D.tech) T.ndx={key:'ndx',n:'科技股風險分',sub:'Nasdaq-100',hist:D.tech.hist};
   $('thermo').innerHTML = Object.values(T).map(t=>{const H=t.hist, last=H[H.length-1], prev=H[H.length-2], [zn]=zoneOf(last.score), d=P100(last.score)-P100(prev.score);
-    const reds=t.rules.filter(r=>last.p[r.k]===2).length, yel=t.rules.filter(r=>last.p[r.k]===1).length;
     return `<div class="panel temp1"><div class="row"><div><b>${t.n}</b><div class="muted small">${t.sub}</div></div><span class="pill p${last.score<=4?0:last.score<=9?1:2}">${zn}</span></div>
       <div class="score"><b class="num">${P100(last.score)}</b><span>/ 100</span><span class="small">${d===0?'同前一日一樣':`較前一日${d>0?'升':'跌'} ${Math.abs(d)}`}</span></div>
       <div class="scale"><i style="left:${last.score/16*100}%"></i></div>
       <div class="scalelab"><span>0</span><span>31 警戒</span><span>63 高風險</span><span>100</span></div>
-      <p class="muted small">${t.rules.length-reds-yel} 項正常 · ${yel} 項警戒 · ${reds} 項高風險</p></div>`}).join('');
+      </div>`}).join('');
   if(D.rebound){$('rebound').hidden=false;$('rebound').innerHTML=rebound(D.rebound)}
   brief(T);
   $('ov-t').textContent=`價格截至 ${D.asof} 美股收市 · 網站更新：${hkFmt(D.built)}（香港時間）`;
@@ -1976,14 +1968,14 @@ DRAW.market = () => {
   const tbtn=()=>document.querySelectorAll('.tsel').forEach(box=>{box.innerHTML=Object.entries(T).map(([k,t])=>`<button class="tog" data-t="${k}" aria-pressed="${k===tsel}">${t.n}</button>`).join('');
     box.querySelectorAll('button').forEach(b=>b.onclick=()=>{tsel=b.dataset.t;tbtn();drawTemp()})});
   const drawTemp=()=>{
-    const H=T[tsel].hist, rules=T[tsel].rules, last=H[H.length-1];
+    const H=T[tsel].hist;
     const svg=$('scorechart'); svg.innerHTML=''; const W=Math.round($('scorechart').getBoundingClientRect().width)||640,Hh=Math.round(Math.min(220,Math.max(160,W*0.34))); svg.setAttribute('viewBox',`0 0 ${W} ${Hh}`); const L=28,R=8,Tp=10,B=26, n=H.length, bw=(W-L-R)/n;
     const y=v=>Tp+(Hh-Tp-B)*(1-v/16);
     const g=el('g',{class:'grid'},svg);
     [0,5,10,16].forEach(v=>{el('line',{x1:L,x2:W-R,y1:y(v),y2:y(v)},g);el('text',{x:L-6,y:y(v)+4,'text-anchor':'end'},svg).textContent=P100(v)});
     H.forEach((h,i)=>{const hgt=Math.max(2,y(0)-y(h.score));const r=el('rect',{x:L+i*bw+1,y:y(0)-hgt,width:Math.max(1,bw-2),height:hgt,rx:1.5,fill:`var(${zoneOf(h.score)[1]})`},svg);el('title',{},r).textContent=`${h.d}：${P100(h.score)} 分`});
     [0,Math.floor(n/3),Math.floor(2*n/3),n-1].forEach(i=>el('text',{x:L+i*bw+bw/2,y:Hh-8,'text-anchor':i===n-1?'end':i===0?'start':'middle'},svg).textContent=H[i].d);
-    drawInd(T[tsel]);
+
   };
 
   fearGreed();
@@ -2035,50 +2027,6 @@ function drawSectors(){
 }
 
 // ---------- 市場重點 ----------
-const ruleCmp = r => r.side==='high'?'≥':'≤';
-const LIGHT=['正常','警戒','高風險'];
-const pill = p => `<span class="pill p${p}">${LIGHT[p]}</span>`;
-function spark(vals, rule){
-  const w=120,h=30,mn=Math.min(...vals,rule.y,rule.r),mx=Math.max(...vals,rule.y,rule.r),pad=(mx-mn)*.08||1;
-  const lo=mn-pad,hi=mx+pad,x=i=>i/(vals.length-1)*(w-4)+2,y=v=>h-2-(h-4)*(v-lo)/(hi-lo);
-  const pts=vals.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><line x1="2" x2="${w-2}" y1="${y(rule.y)}" y2="${y(rule.y)}" stroke="var(--warm)" stroke-dasharray="3 3"/><line x1="2" x2="${w-2}" y1="${y(rule.r)}" y2="${y(rule.r)}" stroke="var(--hot)" stroke-dasharray="3 3"/><polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="1.6"/><circle cx="${x(vals.length-1)}" cy="${y(vals[vals.length-1])}" r="2.6" fill="var(--accent)"/></svg>`;
-}
-// One indicator's 60 days at a readable size: dates, values and both thresholds
-function bigChart(H, r){
-  const vals=H.map(h=>h.v[r.k]), W=640, Hh=210, L=48, R=92, T=12, B=26;
-  const mn=Math.min(...vals,r.y,r.r), mx=Math.max(...vals,r.y,r.r), pad=(mx-mn)*.08||1, lo=mn-pad, hi=mx+pad;
-  const x=i=>L+(W-L-R)*i/(vals.length-1), y=v=>T+(Hh-T-B)*(1-(v-lo)/(hi-lo));
-  const ticks=[lo+pad,(lo+hi)/2,hi-pad];
-  let o=`<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${r.n} 60 日走勢">`;
-  ticks.forEach(t=>o+=`<line x1="${L}" x2="${W-R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--soft)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${f(t,1)}${r.u}</text>`);
-  [[r.y,'var(--warm)','警戒'],[r.r,'var(--hot)','高風險']].forEach(([v,c,l])=>o+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="${c}" stroke-dasharray="4 3"/><text x="${W-R+6}" y="${y(v)+4}" style="fill:${c}">${l} ${ruleCmp(r)} ${v}${r.u}</text>`);
-  o+=`<polyline points="${vals.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2"/>`;
-  const n=vals.length-1; o+=`<circle cx="${x(n)}" cy="${y(vals[n])}" r="3.5" fill="var(--accent)"/>`;
-  [0,Math.floor(n/2),n].forEach((i,j)=>o+=`<text x="${x(i)}" y="${Hh-8}" text-anchor="${['start','middle','end'][j]}">${H[i].d}</text>`);
-  return o+'</svg>';
-}
-let IND_ALL=false, IND_OPEN=null;
-function drawInd(t){
-  const H=t.hist, last=H[H.length-1], prev=H[H.length-2]||last, R=t.rules, d=P100(last.score)-P100(prev.score);
-  const cnt=[0,1,2].map(k=>R.filter(r=>last.p[r.k]===k).length);
-  const watch=R.filter(r=>last.p[r.k]>0||prev.p[r.k]!==last.p[r.k]), rows=IND_ALL?R:watch;
-  const why=r=>{const p=last.p[r.k], q=prev.p[r.k]; return p!==q?`今日由${LIGHT[q]}轉${LIGHT[p]}`:p===2?`達高風險門檻（${ruleCmp(r)} ${r.r}${r.u}）`:`達警戒門檻（${ruleCmp(r)} ${r.y}${r.u}）`};
-  const dv=r=>{const a=prev.v[r.k], b=last.v[r.k]; return a==null||b==null?'—':`<span class="num">${sgn(b-a,2)}${r.u}</span>`};
-  $('indsum').innerHTML = `<div style="display:grid;gap:4px"><div><b>${t.n}：${P100(last.score)}／100</b>｜${d===0?'較昨日不變':`較昨日${d>0?'升':'跌'} ${Math.abs(d)} 分`}</div>
-    <div class="small">${cnt[0]} 項正常 · ${cnt[1]} 項警戒 · ${cnt[2]} 項高風險</div>
-    ${watch.length?watch.map(r=>`<div class="small"><b>需要留意：</b>${r.n} ${f(last.v[r.k])}${r.u}，${why(r)}。</div>`).join(''):'<div class="small">8 項都正常，今日冇轉燈。</div>'}</div>
-    ${rows.length?`<div class="tablewrap"><table class="ind"><thead><tr><th>指標</th><th class="r">今日數值</th><th>狀態</th><th class="r">較昨日</th><th>60 日走勢</th></tr></thead><tbody>${rows.map(r=>`<tr data-k="${r.k}"><td><button class="linkbtn" aria-expanded="${IND_OPEN===r.k}">${r.n} ${IND_OPEN===r.k?'▴':'▾'}</button></td><td class="r num"><b>${f(last.v[r.k])}${r.u}</b></td><td>${pill(last.p[r.k])}${prev.p[r.k]!==last.p[r.k]?` <span class="muted small">昨日${LIGHT[prev.p[r.k]]}</span>`:''}</td><td class="r">${dv(r)}</td><td>${spark(H.map(h=>h.v[r.k]),r)}</td></tr>${IND_OPEN===r.k?`<tr class="indx"><td colspan="5"><p class="small">警戒：${ruleCmp(r)} ${r.y}${r.u} · 高風險：${ruleCmp(r)} ${r.r}${r.u} · 今日 ${f(last.v[r.k])}${r.u}（${H[H.length-1].d}）</p>${bigChart(H,r)}</td></tr>`:''}`).join('')}</tbody></table></div>`:''}
-    <div class="cfbar"><button class="tog" id="ind-all">${IND_ALL?'只睇要留意嘅':`查看全部 ${R.length} 項指標`}</button><span class="muted small">撳指標名睇大圖同門檻</span></div>
-    ${t.key==='spx'&&D.leaders?`<details class="small"><summary style="cursor:pointer">「30 隻龍頭股」係邊 30 隻？</summary><p style="margin-top:6px">用道瓊斯工業平均指數嘅 30 隻成份股（美國各行業最大型嘅公司），名單寫死喺程式入面，最後核對：2024 年 11 月（加入 NVDA、SHW）。今日用到 ${D.leaders.length} 隻：<span class="num">${D.leaders.join('、')}</span></p></details>`:''}
-    ${t.key==='ndx'?'<p class="muted small">科技股風險分嘅成份股指標用 Nasdaq-100 全部成份股計。</p>':''}`;
-  $('ind-all').onclick=()=>{IND_ALL=!IND_ALL;drawInd(t)};
-  $('indsum').querySelectorAll('tr[data-k] .linkbtn').forEach(b=>b.onclick=()=>{const k=b.closest('tr').dataset.k; IND_OPEN=IND_OPEN===k?null:k; if(!IND_ALL&&!watch.some(r=>r.k===k)) IND_ALL=true; drawInd(t)});
-}
-// rules whose light changed between the last two sessions
-function lightChanges(t){ const H=t.hist, a=H[H.length-2], b=H[H.length-1]; if(!a) return [];
-  return t.rules.filter(r=>a.p[r.k]!==b.p[r.k]).map(r=>({t, r, from:a.p[r.k], to:b.p[r.k], v0:a.v[r.k], v1:b.v[r.k]})) }
-const lightTxt = c => `<b>${c.r.n}</b> ${LIGHT[c.from]} → <b class="${c.to>c.from?'down':'up'}">${LIGHT[c.to]}</b>（${f(c.v0)}${c.r.u} → ${f(c.v1)}${c.r.u}；警戒 ${ruleCmp(c.r)} ${c.r.y}${c.r.u}，高風險 ${ruleCmp(c.r)} ${c.r.r}${c.r.u}）`;
 const econName = e => e.hol ? holName(e) : (econZh(e.e||'')||e.e||'') + (e.per?`（${e.per}）`:'');
 // Bank holidays and early closes (kcdt/holidays.py): whole-day ★ rows, dated by the New York day
 const holName = e => e.hol.full ? `美國假期：${e.hol.zh}` : `${e.hol.zh}：提早收市`;
@@ -2086,11 +2034,10 @@ const holWhen = e => `${e.d.slice(5)}${wdZh(e.d)}全日`;
 // Three short lines (risk, breadth, next release); the detail goes under 查看全部變化
 function brief(T){ brief.T=T;  // drawn again when the stock rows arrive (the earnings lines need them)
   const L=[], M=[], pp=(a,b)=>{const d=Math.round((b-a)*10)/10; return d===0?'同上一個交易日一樣':`較上一個交易日${d>0?'多':'少'} ${Math.abs(d)} 個百分點`};
-  const lc=Object.values(T).flatMap(lightChanges);
+
   L.push('<b>風險分</b>：'+Object.values(T).map(t=>{const H=t.hist, b=H[H.length-1], a=H[H.length-2], d=P100(b.score)-P100(a.score);
     return `${t.n.replace('風險分','')} ${P100(b.score)} ${zoneOf(b.score)[0]}（${d===0?'不變':`${d>0?'升':'跌'} ${Math.abs(d)} 分`}）`}).join('；')
-    +(lc.length?`；${lc.length} 項轉燈`:'；冇轉燈')+'。');
-  lc.forEach(c=>M.push(`${c.t.n}：${lightTxt(c)}`));
+    +'。');
   const H=D.hist, h1=H[H.length-1], h0=H[H.length-2];
   const SE=[...D.sectors].filter(x=>x.d1!=null).sort((a,b)=>b.d1-a.d1);
   const bn=D.breadth.ndx, n50=ndx50();
@@ -2252,10 +2199,7 @@ function drawChanges(){
   ['in','out','up','dn'].forEach(k=>G[k].sort((a,b)=>(b[0].mcap||0)-(a[0].mcap||0)));
   const li=([s,c])=>`<li>${star(s.s)}${tk(s)}<span>${c.txt}<br><span class="muted small">${esc(shortN(s.n))}</span></span></li>`;
   const box=(title,list,empty)=>`<div class="panel"><h3>${title} <span class="muted small">${list.length} 隻</span></h3><ul>${list.slice(0,10).map(li).join('')||`<li class="muted">${empty}</li>`}</ul>${list.length>10?`<details class="chgmore"><summary class="small">顯示其餘 ${list.length-10} 隻</summary><ul>${list.slice(10).map(li).join('')}</ul></details>`:''}</div>`;
-  const T=[['大市',D.hist,D.rules]].concat(D.tech?[['科技',D.tech.hist,D.tech.rules]]:[]).flatMap(([n,hist,rules])=>lightChanges({n,hist,rules}));
-  $('chg').innerHTML =
-    `<div class="panel"><h3>風險分燈號 <span class="muted small">${T.length} 個轉咗</span></h3><ul>${T.map(c=>`<li><span>${c.t.n}風險分：${lightTxt(c)}</span></li>`).join('')||'<li class="muted">8 個指標（大市同科技）燈號同昨日一樣</li>'}</ul></div>`
-    + box('新入選 KC 條件 <span class="muted small">價格／技術條件變化</span>', G.in, '今日冇新入選') + box('跌出 KC 條件 <span class="muted small">價格／技術條件變化</span>', G.out, '今日冇跌出')
+  $('chg').innerHTML = box('新入選 KC 條件 <span class="muted small">價格／技術條件變化</span>', G.in, '今日冇新入選') + box('跌出 KC 條件 <span class="muted small">價格／技術條件變化</span>', G.out, '今日冇跌出')
     + (()=>{ loadYKC(); const M=kcMoves(), inP=s=>pool.includes(s)||chgScope==='kc', L=[...M.din.filter(inP).map(s=>[s,{txt:'補齊／更新基本面後先符合（價格條件昨日已經符合）'}]),...M.dout.filter(inP).map(s=>[s,{txt:'更新基本面後唔再符合'}])];
         return L.length?box('資料更新後入選／跌出 <span class="muted small">唔係新訊號</span>', L, ''):'' })()
     + box('升穿均線', G.up, '今日冇') + box('跌穿均線', G.dn, '今日冇')
@@ -3041,10 +2985,10 @@ const tkx = (t, d) => BY[t]?`<a class="tk" href="#s/${encodeURIComponent(t)}${d?
 const HXC = {};  // snapshots already read: day -> data
 async function hxGet(d){ if(!HXC[d]) HXC[d]=fetch(`h/${d}.json`).then(r=>{ if(!r.ok) throw new Error(r.status); return r.json() }).catch(e=>{ delete HXC[d]; throw e }); return HXC[d] }
 let HXWANT = null;  // the day to open on the 歷史 page (返回 10-29 快照 from a stock page)
-function hxRisk(n, hist, rules){
+function hxRisk(n, hist){
   const b=hist[hist.length-1], a=hist[hist.length-2], d=a?P100(b.score)-P100(a.score):null;
   return `<div class="panel"><h3>${n}：<span class="num">${P100(b.score)}</span>／100 ${zpill(b.score)} <span class="muted small">${d==null?'':d===0?'較前一日不變':`較前一日${d>0?'升':'跌'} ${Math.abs(d)} 分`}</span></h3>
-    <div class="tablewrap"><table class="ind"><thead><tr><th>指標</th><th class="r">數值</th><th>狀態</th></tr></thead><tbody>${rules.map(r=>`<tr><td>${r.n}</td><td class="r num">${f(b.v[r.k])}${r.u}</td><td>${pill(b.p[r.k])}${a&&a.p[r.k]!==b.p[r.k]?` <span class="muted small">前一日${LIGHT[a.p[r.k]]}</span>`:''}</td></tr>`).join('')}</tbody></table></div></div>`;
+</div>`;
 }
 async function hxShow(d){
   const ticket=++reportRequest.hx;
@@ -3060,7 +3004,7 @@ async function hxShow(d){
   const other=[x.rebound&&`反彈確認（QQQ）：${x.rebound.on?`已確認（第 ${x.rebound.day} 日）`:'未確認'}`, x.panic&&`恐慌提示：${x.panic.on?`有（第 ${x.panic.day} 日）`:'冇'}`,
     x.fng&&x.fng.score!=null&&`CNN 恐懼與貪婪：${Math.round(x.fng.score)}（${FNG_ZH[x.fng.rating]||x.fng.rating||''}）`].filter(Boolean);
   $('hx').innerHTML = `<p class="small">${d} 美股收市 · 當時喺 ${hkFmt(x.built)}（香港時間）建立</p>
-    <div class="cols2" style="align-items:start">${hxRisk('大市風險分',x.hist,x.rules)}${x.tech?hxRisk('科技股風險分',x.tech.hist,x.tech.rules):''}</div>
+    <div class="cols2" style="align-items:start">${hxRisk('大市風險分',x.hist)}${x.tech?hxRisk('科技股風險分',x.tech.hist):''}</div>
     <div class="cols2" style="align-items:start;margin-top:14px">
       <div class="panel"><h3>市場寬度 <span class="muted small">${x.breadth.usa?'全美股':'股票池'} ${n.toLocaleString('en-US')} 隻</span></h3>
         <p class="small">上升 ${B.adv} · 下跌 ${B.dec} · 企 50 日線上 ${pc(B.a50)} · 企 200 日線上 ${pc(B.a200)} · 52 週新高 ${B.nh} · 新低 ${B.nl}</p>
@@ -3120,10 +3064,12 @@ DRAW.about = () => {
   const closeIssues=[['缺當日收市',S.filter(s=>s.fill)],['缺前收',S.filter(s=>s.prevMissing)]]
     .filter(([,items])=>items.length).map(([label,items])=>spill(1,`${items.length} 隻${label}`)+
       `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
+  const sec=D.secStatus;
+  const secProgress=sec?.remaining!=null ? `<div class="small">今輪查 ${sec.checked} 隻 · 已補齊 ${sec.complete} 隻 · 部分補齊 ${sec.partial} 隻 · 仍待補 ${sec.remaining} 隻</div>` : '';
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
     ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
-    ['營收／EPS（基本面）',D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}（市值、營收增長、機構持股、Beta）· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常')],
+    ['營收／EPS（基本面）',D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}（市值、營收增長、機構持股、Beta）· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
     ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">${D.asof} 之前嘅預計日，Nasdaq 日曆未見實際 EPS；${S.filter(pastDue).map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據','Nasdaq、ForexFactory（對照按月／按年）',hkFmt(D.econ_t||D.news_t),`今個星期同下個星期 ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc?spill(1,[late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞','Nasdaq',hkFmt(D.news_t),`${(D.news||[]).length} 條`, (D.news||[]).length?spill(0,'正常'):spill(2,'拎唔到')],
@@ -3138,7 +3084,7 @@ DRAW.about = () => {
     $('dchecks').hidden=!C.length;
     $('dchecks').innerHTML=`<div class="sechead"><h3>每日自動檢查 <span class="muted small">${D.built?hkFmt(D.built):''} 更新後檢查 ${C.length-P.length} 項，加上呢頁即時對照 ${P.length} 項</span></h3>${nbad?spill(C.some(c=>c.lv===2)?2:1,`${nbad} 項要留意`):spill(0,'更新程序正常')}${todo.length?' '+spill(1,`資料待補：${todo.join('、')}`):nbad?'':' '+spill(0,'資料齊備')}</div>
     <p class="muted small" style="margin:-2px 0 6px">「更新程序正常」= 每日更新有成功執行、各頁數字互相對得上；唔代表每隻股票嘅資料都齊。待補嘅項目喺上面另外列出。</p>
-    <ul>${C.map(c=>`<li class="small">${spill(c.lv,['正常','留意','有問題'][c.lv])} ${c.page?'<span class="muted">［頁面對照］</span> ':''}${esc(c.t)}</li>`).join('')}</ul>`;
+    <ul>${C.map(c=>`<li class="small">${spill(c.lv,['正常','留意','有問題'][c.lv])} ${c.page?'<span class="muted">［頁面對照］</span> ':''}${esc(c.t)}${c.k?.startsWith('move:')?` · <a target="_blank" rel="noopener" href="https://www.nasdaq.com/market-activity/stocks/${encodeURIComponent(c.k.slice(5).toLowerCase())}/historical">Nasdaq 歷史報價 ↗</a>`:''}</li>`).join('')}</ul>`;
   };
   const missing=S.filter(s=>s.fill);
   const blanks=S.filter(s=>s.fts && [s.mcap,s.ind,s.beta].every(v=>v==null));
@@ -3152,7 +3098,7 @@ DRAW.about = () => {
   const grp=s=>WL.has(s.s)?0:passKC(s)?1:2, GN=['自選','符合 KC 條件',''];
   LT.sort((a,b)=>grp(a)-grp(b)||(a.erep||'').localeCompare(b.erep||'')||a.s.localeCompare(b.s));
   $('ab-late').hidden=!LT.length;
-  if(LT.length){ const nm=LT.filter(s=>grp(s)===0).length, row=s=>`<tr><td>${tk(s)}${GN[grp(s)]?` <span class="ov-tag">${GN[grp(s)]}</span>`:''}</td><td class="num">${s.erep||'—'}</td><td class="r num">${dd(s.erep)==null?'—':dd(s.erep)+' 日'}</td><td class="num">${s.fts||'未有'}</td><td class="num">${s.qend||'—'}</td><td class="small" style="color:var(--warm)">${s.secQuarter?secSummary(s):s.issuer?`公司已公布 · ${tk(s)} 睇原文數字，篩選數列待補`:s.reportSource?`<a href="${esc(s.reportSource)}" target="_blank" rel="noopener">睇公司公告 ↗</a> · 篩選數列待補`:'待取得'}<div class="muted">${s.fattempt?`上次嘗試 ${hkFmt(new Date(s.fattempt*1000).toISOString())} · 最早再試 ${hkFmt(new Date((s.fattempt+43200)*1000).toISOString())} 香港 · 連續未補齊 ${s.ffails??0} 次`:'未有逐次紀錄'}</div></td></tr>`;
+  if(LT.length){ const nm=LT.filter(s=>grp(s)===0).length, row=s=>`<tr><td>${tk(s)}${GN[grp(s)]?` <span class="ov-tag">${GN[grp(s)]}</span>`:''}</td><td class="num">${s.erep||'—'}</td><td class="r num">${dd(s.erep)==null?'—':dd(s.erep)+' 日'}</td><td class="num">${s.fts||'未有'}</td><td class="num">${s.qend||'—'}</td><td class="small" style="color:var(--warm)">${s.secQuarter?secSummary(s):s.issuer?`公司已公布 · ${tk(s)} 睇原文數字，篩選數列待補`:s.reportSource?`<a href="${esc(s.reportSource)}" target="_blank" rel="noopener">睇公司公告 ↗</a> · 篩選數列待補`:'待取得'}${s.secReason&&!s.secQuarter?`<div>${secReason(s)}</div>`:''}<div class="muted">${s.fattempt?`上次嘗試 ${hkFmt(new Date(s.fattempt*1000).toISOString())} · 最早再試 ${hkFmt(new Date((s.fattempt+43200)*1000).toISOString())} 香港 · 連續未補齊 ${s.ffails??0} 次`:'未有逐次紀錄'}</div></td></tr>`;
     $('ab-late').innerHTML=`<div class="sechead"><h3>基本面待更新名單 <span class="muted small">${LT.length} 隻出咗業績，數據仲係上一季${WL.size?` · 你嘅自選股 ${nm} 隻`:''}</span></h3></div>
       <p class="muted small">排序：自選股 → 符合 KC 條件 → 等得最耐。相隔最少 12 小時，輪到更新時再試，剛出業績同新符合條件嘅股票優先更新。已等 = 由出業績日計到 ${D.asof}。「最後成功擷取」只代表嗰日讀到資料，如果日期喺出業績之後但季度仲係舊，即係來源嗰陣未出新一季數字。</p>
       <div class="tablewrap"><table><thead><tr><th>代號</th><th>出業績（美東）</th><th class="r">已等</th><th title="最後一次成功由來源讀到資料嘅日期；讀到嘅可能仲係舊季度">最後成功擷取</th><th>而家嘅財報季度</th><th>新季度</th></tr></thead><tbody>${LT.slice(0,15).map(row).join('')}</tbody>
@@ -3171,14 +3117,8 @@ DRAW.about = () => {
   }).catch(()=>{ $('ab-pm-t').textContent='—'; $('ab-pm').textContent='未能讀取報告日期'; $('ab-pm-st').innerHTML=spill(1,'清單讀取失敗') });
   fetch('h/index.json',{cache:'no-cache'}).then(r=>r.json()).then(h=>{ $('ab-hx').textContent=h.length?`${h.length} 日（${h[0]} 起）`:'未有'; $('ab-hx-t').textContent=h[h.length-1]||'—'; $('ab-hx-state').innerHTML=h.includes(D.asof)?spill(0,'已保存'):spill(1,'最新收市快照待補') })
     .catch(()=>{ $('ab-hx').textContent='—'; $('ab-hx-state').innerHTML=spill(1,'清單讀取失敗') });
-  const rt=(n,R)=>`<h4>${n}</h4><div class="tablewrap"><table class="ind"><thead><tr><th>指標</th><th class="r">警戒（1 分）</th><th class="r">高風險（2 分）</th></tr></thead><tbody>${R.map(r=>`<tr><td>${r.n}</td><td class="r num">${ruleCmp(r)} ${r.y}${r.u}</td><td class="r num">${ruleCmp(r)} ${r.r}${r.u}</td></tr>`).join('')}</tbody></table></div>`;
-  $('ab-risk').innerHTML=`<div><p>8 個指標每個 0–2 分：正常 0 分、警戒 1 分、高風險 2 分，加埋最多 16 分，再換算做 0–100。總分 0–4（0–25）= <b>低風險</b>，5–9（31–56）= <b>警戒</b>，10 或以上（63–100）= <b>高風險</b>。</p>
-    <p><b>呢個係規則分數，唔係跌市機率。</b>例如 6／100 只係話 8 個指標入面得一兩個到咗警戒門檻，唔代表有 6% 機會跌。</p></div>
-    ${rt('大市風險分（標普 500、VIX、30 隻龍頭股）',D.rules)}${D.tech?rt('科技股風險分（Nasdaq-100、VXN、Nasdaq-100 成份股）',D.tech.rules):''}
-    ${D.leaders?`<div><h4>30 隻龍頭股</h4><p>用道瓊斯工業平均指數嘅 30 隻成份股，名單寫死喺程式入面，最後核對：2024 年 11 月（加入 NVDA、SHW）。今日用到 ${D.leaders.length} 隻：<span class="num">${D.leaders.join('、')}</span></p></div>`:''}`;
   $('ab-how').innerHTML=HOW();
   $('ab-bt').innerHTML=`<ul>
-    <li>大市風險分嘅門檻用 2004 年至今嘅數據定；科技股風險分將同一個罕見程度（2004–2015 年）套落 Nasdaq-100，所以兩邊亮燈嘅頻率差唔多。</li>
     <li>反彈確認嘅回測結果寫喺大市頁「反彈確認」下面嘅「回測詳情」。</li>
     <li>限制：回測未計交易成本、滑價同稅；網站未列出交易次數同基準比較；門檻係睇住歷史揀出嚟，有貼合過去嘅風險，將來未必一樣有效。呢幾項要重新跑回測先補得到，未核實嘅數字唔會放上嚟。</li>
     <li>過往表現不代表將來。所有分數同條件只供數據參考，唔係買賣建議。</li></ul>`;
@@ -3914,7 +3854,7 @@ DRAW.journal = () => {
 // ---------- 個股 ----------
 let SD=null, stockRequest=0;
 // One-line explanations shown right beside the numbers (KC 11-11): what high means, what RS compares against
-const EXP_RISK='0–100：分數越高，8 個風險條件觸發得越多，即風險越高（唔係跌市機率）。';
+const EXP_RISK='0–100：分數越高，代表趨勢風險越高（唔係跌市機率）。';
 const EXP_RS=()=>`RS 1–99：同股票池 ${nfmt(D.nuniv||S.length)} 隻比較最近 1、3、6、12 個月回報（3 個月佔 40%）嘅排名；90 即強過約 90% 股票。`;
 const EXP_B50=(bn=D.breadth.ndx)=>`即係 Nasdaq-100 成份股入面，幾多 % 收市企喺自己 50 日平均價之上。越高 = 越多成份股企喺 50 日線上，唔一定代表今日有升。分母 = 有足夠價格數據嘅成份股（今日 ${bn&&bn.n?bn.n:'—'} 隻）。`;
 function stat(label, value, cls=''){return `<div${cls?` class="${cls}"`:''}><span>${label}</span><b>${value}</b></div>`}
@@ -3974,6 +3914,7 @@ function showStock(t, from){
     stat('3 季按年最低（營收 / EPS）', pair(s.g3r,s.g3e)+(s.g3eb==='a'?'<br><span class="muted small">EPS 用經調整數字（GAAP 季度唔夠）</span>':'')), stat('連續 2 年增長', s.yr==null?'—':s.yr?'<span class="up">係</span>':'唔係'),
     stat('預測 EPS（今年 / 明年）', pair(s.e0,s.e1)), stat('預測營收（今年 / 明年）', pair(s.r0,s.r1)),
     stat('上市', s.ipo!=null?f(s.ipo,1)+' 年':'—'), stat('上次公布（美東）', eltxt(s,true)), stat('下次公布（美東）', edtxt(s)),
+    ...(s.secReason&&!s.secQuarter?[stat('SEC 補數狀態',secReason(s))]:[]),
     stat('營收／EPS 數據', s.secQuarter?`${s.secQuarter.end} · ${secSummary(s)}`:`${s.qend?`截至 ${s.qend} 嗰季`:'—'}<br><span class="muted small">最後成功擷取 ${s.fts||'未有'}${fStale(s)?` · <span class="down">${s.erep} 出咗業績，等緊新一季（每 12 小時自動再試）</span>`:''}</span>`),
   ].join('');
   $('s-ttn').textContent=`${s.tt} / 5`;
@@ -4055,7 +3996,7 @@ function tvPaint(){
   if(!t) return;
   const theme=document.documentElement.dataset.theme==='light'?'light':'dark', key=id+'|'+t+'|'+theme;
   if(key===TVKEY) return; TVKEY=key;
-  const box=$(id); if(id==='tvchart') $('e-tv').innerHTML=''; else $('tvchart').innerHTML=''; box.innerHTML='<div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div></div>';
+  const box=$(id); if(id==='tvchart') $('e-tv').innerHTML=''; else $('tvchart').innerHTML=''; box.innerHTML='<div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%"></div><div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/" target="_blank" rel="noopener nofollow"><span class="blue-text">Track all markets on TradingView</span></a></div></div>';
   const sc=document.createElement('script');
   sc.src='https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js'; sc.async=true; sc.type='text/javascript';
   sc.text=JSON.stringify({autosize:true, symbol:tvSym(t), interval:'D', timezone:'America/New_York', theme, style:'1',

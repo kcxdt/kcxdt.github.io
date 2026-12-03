@@ -89,7 +89,8 @@ def apply(row, metrics):
         else:
             row.update(sq=comparable, g3r=minimum, rev3=rising)
         if vals[0] is not None:
-            details[key] = dict(value=vals[0], url=m["url"], comparable=comparable is not None)
+            details[key] = dict(value=vals[0], url=m["url"], comparable=comparable is not None,
+                                prior=vals[4])
     row["secQuarter"] = dict(end=newest, metrics=details)
     row["ni"] = None  # cached quarterly net income belongs to the old period
     if len(details) == 2 and all(m["comparable"] for m in details.values()):
@@ -101,8 +102,15 @@ def supplement(stocks, asof, path):
     path = Path(path)
     cache = json.loads(path.read_text()) if path.exists() else {}
     now = time.time()
+    def queue_order(row):
+        prior = cache.get(row["s"], {})
+        checked = prior.get("checked", 0) if prior.get("report") == row["erep"] and prior.get("asof", "") <= asof else 0
+        # Each new report gets its first lookup before retries. Among retries rotate by last
+        # attempt; otherwise an unmatchable old report can monopolize a small daily budget.
+        return (bool(checked), checked, row["erep"], row["s"])
+
     pending = sorted((r for r in stocks if r.get("fst") and r.get("erep") and r["erep"] <= asof),
-                     key=lambda r: (cache.get(r["s"], {}).get("checked", 0), r["erep"], r["s"]))
+                     key=queue_order)
     headers = {"User-Agent": os.getenv("SEC_USER_AGENT") or "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
     def get(url):
         time.sleep(0.2)
@@ -126,19 +134,23 @@ def supplement(stocks, asof, path):
                     cache["_directory"] = directory
                 cik = directory["ids"].get(ticker.replace(".", "-"))
                 result = {}
+                reason = "noCIK"
                 if cik:
                     calls += 1
                     payload = get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010}.json")
                     if int(payload["cik"]) == int(cik):
                         result = extract(payload, report, asof)
+                        reason = "noQuarter"
+                    else:
+                        reason = "identity"
                 saved = dict(entry.get("metrics", {}))
                 for key, series in result.items():
                     if series["end"] >= saved.get(key, {}).get("end", ""):
                         saved[key] = series
-                entry = cache[ticker] = dict(checked=now, asof=asof, report=report, metrics=saved)
+                entry = cache[ticker] = dict(checked=now, asof=asof, report=report, metrics=saved, reason=reason)
             except requests.HTTPError as err:
                 if err.response.status_code == 404 and directory.get("ids"):
-                    cache[ticker] = dict(entry, checked=now, asof=asof, report=report)
+                    entry = cache[ticker] = dict(entry, checked=now, asof=asof, report=report, reason="noFacts")
                 else:
                     unavailable = True
                 print("SEC quarterly lookup:", ticker, err)
@@ -151,10 +163,16 @@ def supplement(stocks, asof, path):
             metrics["eps"] = dict(end="2026-09-30", values=[1.49, 1.47, None, None, 1.20, None, None],
                                   periods=["2026-09-30", "2026-06-30", None, None, "2025-09-30", None, None], url=BOH_RELEASE)
         apply(row, metrics)
+        if row.get("fst"):
+            row["secReason"] = entry.get("reason") or ("cached" if entry.get("checked") else
+                                                       "unavailable" if unavailable else "queued")
     if pending:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(cache))
         tmp.replace(path)
+    remaining = sum(bool(r.get("fst")) for r in pending)
+    partial = sum(bool(r.get("fst") and r.get("secQuarter")) for r in pending)
     return dict(pending=len(pending), checked=calls, unavailable=unavailable,
+                complete=len(pending)-remaining, partial=partial, remaining=remaining,
                 supplemented=sum(bool(r.get("secQuarter")) for r in pending))

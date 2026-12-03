@@ -954,6 +954,44 @@ def repair_split_gaps(px, history=None):
             print("split check failed:", t, exc)
 
 
+def review_large_moves(stocks, close, sessions):
+    """Confirm the two unfilled closes and the effective session's split flag independently."""
+    previous, current = sessions[-2:]
+    for stock in stocks:
+        if stock.get("chg") is None or abs(stock["chg"]) < 50:
+            continue
+        ticker = stock["s"]
+        try:
+            response = requests.get(f"https://api.nasdaq.com/api/quote/{ticker}/historical",
+                                    params={"assetclass": "stocks", "fromdate": str(previous.date()),
+                                            "todate": str(current.date()), "limit": 5}, headers=NASDAQ_UA, timeout=5)
+            response.raise_for_status()
+            data = response.json()["data"]
+            if data["symbol"].upper() != ticker.upper():
+                continue
+            bars = {r["date"]: r for r in data["tradesTable"]["rows"]}
+            prices = []
+            for day in (previous, current):
+                bar = bars[day.strftime("%m/%d/%Y")]
+                price = float(str(bar["close"]).replace("$", "").replace(",", ""))
+                volume = float(str(bar["volume"]).replace(",", ""))
+                if not (price > 0 and volume > 0 and abs(price - close.at[day, ticker]) <= 0.0001):
+                    break
+                prices.append(price)
+            if len(prices) != 2 or abs((prices[1]/prices[0]-1)*100 - stock["chg"]) > 0.011:
+                continue
+            actions = yf.Ticker(ticker).history(start=str(previous.date()), end=str((current+pd.Timedelta(days=1)).date()),
+                                                actions=True, auto_adjust=False)
+            splits = actions["Stock Splits"]
+            effective = splits[splits.index.date == current.date()]
+            if len(effective) == 1 and effective.iloc[0] == 0:
+                stock["moveVerified"] = dict(previous=str(previous.date()), day=str(current.date()),
+                                             closes=prices, url=f"https://www.nasdaq.com/market-activity/stocks/{ticker.lower()}/historical")
+        except Exception as exc:
+            # A missing quote or corporate-action record keeps this stock in the warning list.
+            print("large move unverified:", ticker, exc)
+
+
 def nasdaq_recent_gaps(px, candidates):
     """Check recent missing sessions against Nasdaq, keeping unconfirmed trades missing."""
     close = px["Close"]

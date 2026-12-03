@@ -354,7 +354,6 @@ def main():
     if econ:  # the brief fetched a fresh calendar: the 經濟 page gets it too
         data["econ"], data["econ_t"] = econ, now_utc()
     data["pm_t"], data["pm_d"] = brief["t"], brief["d"]
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     write_page(data)
     if flag:
         open(flag, "a").write("run=true\n")
