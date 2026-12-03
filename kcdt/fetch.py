@@ -747,12 +747,14 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
     shown = {}  # the rows the site shows now
     for r in prev or []:
         if r.get("d") and not r.get("hol"):  # holiday rows are added again below, from the rules
-            shown.setdefault(r["d"], []).append({k: r.get(k) for k in ("d", "u", "e", "a", "c", "p")})
+            shown.setdefault(r["d"], []).append({k: r.get(k) for k in ("d", "u", "e", "a", "c", "p", "checkedAt")})
     kept = {**kept, **shown}  # the site is never older than the file
     days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(monday, periods=10)]
     got = {}
+    checked_at = {}
     for day in days:
         got[day] = _econ_day((pd.Timestamp(day) + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))
+        checked_at[day] = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz="UTC")).isoformat()
         time.sleep(0.5)
     sig = lambda rows: sorted((x.get("gmt"), x.get("eventName"), x.get("previous")) for x in rows) if rows else None
     # A fresh runner may have no cache for a day the provider temporarily omits.
@@ -764,7 +766,7 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             response.raise_for_status()
             for row in response.json().get("econ", []):
                 if row.get("d") in missing and row.get("e") and not row.get("hol"):
-                    kept.setdefault(row["d"], []).append({k: row.get(k) for k in ("d","u","e","a","c","p")})
+                    kept.setdefault(row["d"], []).append({k: row.get(k) for k in ("d","u","e","a","c","p","checkedAt")})
         except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
             print("previous economic calendar unavailable:", exc)
     out = []
@@ -777,7 +779,7 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             print(f"economic calendar: {day} {why}, keeping the last good copy ({len(kept.get(day) or [])} rows)")
             out += [dict(r) for r in kept.get(day) or []]
             continue
-        rows = [dict(d=day, u=_nasdaq_utc(day, x.get("gmt"), now), e=clean(x.get("eventName")),
+        rows = [dict(d=day, checkedAt=checked_at[day], u=_nasdaq_utc(day, x.get("gmt"), now), e=clean(x.get("eventName")),
                      a=clean(x.get("actual")), c=clean(x.get("consensus")), p=clean(x.get("previous"))) for x in rows]
         kept[day] = rows
         out += [dict(r) for r in rows]
