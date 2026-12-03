@@ -98,3 +98,42 @@ def test_due_skips_a_brief_already_on_the_history_branch(tmp_path=None):
         assert not pm.due(pd.Timestamp("2026-11-09 16:05", tz="America/New_York"))  # after the close
     finally:
         pm.OUT = old
+
+
+def test_treasury_outage_still_publishes_dated_brief(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import json
+    import yfinance as yf
+    from kcdt import premarket as pm
+    now = pd.Timestamp("2026-12-02 06:00", tz=pm.NY)
+    old = {"d":"2026-12-01","mkt":[{"k":"US2Y","src":"US Treasury","n":"2Y","d":"2026-11-30","v":4.0}]}
+    monkeypatch.setattr(pm, "OUT", tmp_path)
+    folder = tmp_path / "pm"
+    folder.mkdir()
+    saved = folder / "2026-12-01.json"
+    saved.write_text(json.dumps(old))
+    reply = SimpleNamespace(text="Service unavailable", raise_for_status=lambda: None)
+    monkeypatch.setattr(pm.requests, "get", lambda *a, **kw: reply)
+    monkeypatch.setattr(yf, "download", lambda *a, **kw: {"Close":pd.Series([10.],index=[pd.Timestamp("2026-12-01")])})
+    monkeypatch.setattr(pm, "economic_calendar", lambda **kw: [])
+    monkeypatch.setattr(pm, "earnings", lambda *a: ([], [], []))
+    monkeypatch.setattr(pm, "_yf_bars", lambda *a: {})
+    monkeypatch.setattr(pm, "movers", lambda *a: {})
+    brief, _ = pm.build_brief({"stocks":[],"pm_d":old["d"]}, now)
+    pm.publish(brief)
+    assert brief["idx"] and (folder / "2026-12-02.json").exists()
+    assert json.loads(saved.read_text()) == old
+    rates = {x["k"]:x for x in brief["mkt"]}
+    assert rates["US2Y"]["carried"] and rates["US2Y"]["d"] == "2026-11-30"
+    assert rates["US10Y"]["missing"]
+
+
+def test_fred_fallback_excludes_future_and_invalid_values(monkeypatch):
+    from types import SimpleNamespace
+    from kcdt import premarket as pm
+    csv = "observation_date,DGS2,DGS10\n2026-11-30,3.8,4.1\n2026-12-01,.,4.2\n2026-12-02,99,99"
+    monkeypatch.setattr(pm.requests, "get", lambda url, **kw: SimpleNamespace(
+        text=csv if "fredgraph" in url else "<html>", raise_for_status=lambda: None))
+    rows = pm.treasury(pd.Timestamp("2026-12-02 06:00", tz=pm.NY))
+    assert [(r["src"], r["v"], r["d"]) for r in rows] == [
+        ("FRED",3.8,"2026-11-30"), ("FRED",4.2,"2026-12-01")]

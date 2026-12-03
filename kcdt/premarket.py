@@ -26,8 +26,8 @@ ETF = [("QQQ", "Nasdaq-100 ETF"), ("SPY", "標普 500 ETF")]
 MKT = [("VIX", "^VIX", "VIX 恐慌指數"), ("DXY", "DX-Y.NYB", "美元指數"), ("CL", "CL=F", "紐約原油期貨"), ("GC", "GC=F", "黃金期貨")]
 WORLD = [("N225", "^N225", "日經 225"), ("HSI", "^HSI", "恒生指數"), ("DAX", "^GDAXI", "德國 DAX")]
 QUOTE = "https://finance.yahoo.com/quote/"
-TREASURY = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{y}/all"
-            "?type=daily_treasury_yield_curve&field_tdr_date_value={y}&page&_format=csv")
+TREASURY = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+            "daily-treasury-rate-archives/par-yield-curve-rates-{y}.csv")
 
 
 def _r(x, d=2):
@@ -63,24 +63,46 @@ def daily_last(close):
                 pct=_r((v / p - 1) * 100) if p else None)
 
 
-def treasury(now):
-    """2- and 10-year par yields from the Treasury's daily CSV (end of day, previous US business day)."""
-    try:
-        r = requests.get(TREASURY.format(y=now.year), headers={"User-Agent": NASDAQ_UA["User-Agent"]}, timeout=30)
-        df = pd.read_csv(io.StringIO(r.text))
-    except Exception as e:
-        print("treasury failed:", e)
-        return []
-    df["Date"] = pd.to_datetime(df["Date"])
-    df = df.sort_values("Date")
-    out = []
-    for k, col, n in [("US2Y", "2 Yr", "美國 2 年期國債息率"), ("US10Y", "10 Yr", "美國 10 年期國債息率")]:
-        c = df.set_index("Date")[col]
-        x = daily_last(c)
-        if x:
-            out.append(dict(k=k, n=n, u="%", src="US Treasury", link="https://home.treasury.gov/resource-center/"
-                            "data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve", eod=True, **x))
-    return out
+def treasury(now, previous=()):
+    """Dated daily yields; one unavailable tenor or source cannot cancel the brief."""
+    tenors = (("US2Y", "2 Yr", "DGS2", "美國 2 年期國債息率"),
+              ("US10Y", "10 Yr", "DGS10", "美國 10 年期國債息率"))
+    found = {}
+    start = (now - pd.Timedelta(days=14)).date()
+    end = (now - pd.Timedelta(days=1)).date()
+    sources = [
+        ("US Treasury", TREASURY.format(y=now.year), "Date"),
+        ("FRED", f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS2,DGS10&cosd={start}&coed={end}", "observation_date"),
+    ]
+    for source, url, date_field in sources:
+        try:
+            response = requests.get(url, headers={"User-Agent": NASDAQ_UA["User-Agent"]}, timeout=10)
+            response.raise_for_status()
+            df = pd.read_csv(io.StringIO(response.text))
+            df.columns = df.columns.str.strip().str.lstrip("\ufeff")
+            if date_field not in df:
+                raise ValueError(f"missing {date_field}")
+            df.index = pd.to_datetime(df[date_field], errors="coerce")
+            df = df[df.index < pd.Timestamp(now.date())].sort_index()
+            for key, treasury_col, series, name in tenors:
+                col = treasury_col if source == "US Treasury" else series
+                if col not in df or key in found:
+                    continue
+                values = pd.to_numeric(df[col], errors="coerce").replace([float("inf"), -float("inf")], float("nan"))
+                latest = daily_last(values)
+                if latest:
+                    link = url if source == "US Treasury" else f"https://fred.stlouisfed.org/series/{series}"
+                    found[key] = dict(k=key, n=name, u="%", src=source, link=link, eod=True, **latest)
+        except (requests.RequestException, ValueError, pd.errors.ParserError) as exc:
+            print(f"{source} yields unavailable: {exc}")
+        if len(found) == len(tenors):
+            break
+    for item in previous:
+        if item.get("v") is not None and (item.get("d") or "9999") < now.date().isoformat():
+            key = item.get("k")
+            if key in {"US2Y", "US10Y"} and item["d"] > found.get(key, {}).get("d", ""):
+                found[key] = dict(item, carried=True)
+    return [found.get(key, dict(k=key, n=name, v=None, missing=True)) for key, _, _, name in tenors]
 
 
 def _earn_day(day):
@@ -261,7 +283,14 @@ def build_brief(data, now=None):
                 dl[k] = dict(k=k, n=n, sym=y, link=QUOTE + y, eod=not live, live=live, **x)
         except Exception as e:
             print("daily failed:", y, e)
-    mkt = [dl[k] for k, _y, _n in MKT if k in dl] + treasury(now)
+    previous = []
+    last_brief = data.get("pm_d")
+    if last_brief and last_brief <= today:
+        try:
+            previous = json.loads((OUT / "pm" / f"{last_brief}.json").read_text(encoding="utf-8")).get("mkt", [])
+        except (OSError, ValueError):
+            pass
+    mkt = [dl[k] for k, _y, _n in MKT if k in dl] + treasury(now, previous)
     world = [dl[k] for k, _y, _n in WORLD if k in dl]
     idx = [dl[k] for k, _y, _n in IDX if k in dl]
     econ = economic_calendar(labels_file=str(ROOT / "cache" / "econ_labels.json"),

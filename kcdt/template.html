@@ -947,7 +947,7 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
         <div class="panel" style="padding:4px 16px"><ul class="news" id="news"></ul></div>
       </section>
     </div>
-    <p class="note">經濟數據同新聞嚟自 Nasdaq，唔係即時：美國交易日入面會喺數據公布後擷取幾次（約香港時間晚上 8 點 50 至 11 點 50 每個鐘、凌晨 2 點 20 同 3 點 20），收市後再完整更新一次（最後擷取時間見頁頂）。到咗公布時間仲未有數字，會顯示「已到公布時間，等數據源更新」，可以撳官方發布頁先睇。時間已經按美國夏令／冬令時間轉做香港時間。「按月／按年／按季」同重要程度對照 ForexFactory 日曆（只有今個星期）；之前確認過嘅，會用「前值」對返上次確認咗嘅實際數字。對唔到就標「按月／按年未確認」，唔會估。「統計期」係按每項數據嘅固定公布時間表推算，唔係數據源提供；政府停擺之類延遲公布時可能唔準。議息聲明、記者會呢類冇數字嘅，公布咗就顯示「已發布／已結束」，附聯儲局原文連結。以官方公布為準。</p>
+    <p class="note">經濟數據同新聞嚟自 Nasdaq，唔係即時：美國交易日入面會喺數據公布後擷取幾次（約香港時間晚上 8 點 50 至 11 點 50 每個鐘、凌晨 2 點 20 同 3 點 20），收市後再完整更新一次（最後擷取時間見頁頂）。到咗公布時間仲未有數字，會顯示「已到預定時間，實際值待核實」，可以撳官方發布頁先睇。時間已經按美國夏令／冬令時間轉做香港時間。「按月／按年／按季」同重要程度對照 ForexFactory 日曆（只有今個星期）；之前確認過嘅，會用「前值」對返上次確認咗嘅實際數字。對唔到就標「按月／按年未確認」，唔會估。「統計期」係按每項數據嘅固定公布時間表推算，唔係數據源提供；政府停擺之類延遲公布時可能唔準。議息聲明、記者會呢類冇數字嘅，公布咗就顯示「已發布／已結束」，附聯儲局原文連結。以官方公布為準。</p>
   </main>
 
   <!-- ===== 交易日誌 ===== -->
@@ -2909,7 +2909,10 @@ function pmLines(b){
   return L;
 }
 const pmCard = (title, tag, big, sub, link, linkTxt) => `<div class="panel card"><div class="hd"><span>${title}</span>${tag?`<span class="tagchip">${tag}</span>`:''}</div><div class="big">${big}</div><div class="sub">${sub}</div>${link?`<a href="${link}" target="_blank" rel="noopener">${linkTxt} ↗</a>`:''}</div>`;
-const pmDaily = (x, b) => { const live=pmLive(x,b);
+const pmDaily = (x, b) => {
+  if(x.missing) return pmCard(x.n,'暫缺','—','今次未取得可靠息率');
+  if(x.carried) return pmCard(x.n,'沿用上次資料',f(x.v)+'%',`截至 ${esc(x.d)} · ${esc(x.src)}`,x.link,'來源');
+  const live=pmLive(x,b);
   return pmCard(x.n, live?'日內':'日終', `${f(x.v)}${x.u||''} ${x.pct!=null?`<span class="small ${cls(x.pct)}">${x.u==='%'?sgn(x.chg,2)+' 個百分點':sgn(x.pct,2)+'%'}</span>`:''}`,
     live?`${x.d} 最新（未收市，報告時嘅價）· ${x.src||'Yahoo'}`:`${x.d} 收市 · ${x.src||'Yahoo'} 日線`, x.link, x.src?`${x.src} 每日息率`:`Yahoo ${x.sym}`) };
 const pmEtf = x => pmCard(`${x.k} ${x.n}`, x.when==='pre'?'盤前':'盤後', `${f(x.v)} <span class="small ${cls(x.pct)}">${sgn(x.pct,2)}%</span>`, `較昨日收市 ${f(x.c)} · ${hkFmt(x.t)} 香港時間<br>盤前成交少，價格只供參考 · Yahoo`, x.link, `Yahoo ${x.k}`);
@@ -3114,11 +3117,15 @@ DRAW.about = () => {
   // before Monday, so only this week's unconfirmed rows count as something to look at
   const wkEnd=(()=>{const n=nyNow(); n.setDate(n.getDate()+(6-n.getDay())); return ymd(n)})();
   const E=econRows(), unc=E.filter(e=>e.unconf&&e.d<=wkEnd).length, uncNext=E.filter(e=>e.unconf&&e.d>wkEnd).length, late=E.filter(e=>e.state==='late').length;
+  const closeIssues=[['缺當日收市',S.filter(s=>s.fill)],['缺前收',S.filter(s=>s.prevMissing)]]
+    .filter(([,items])=>items.length).map(([label,items])=>spill(1,`${items.length} 隻${label}`)+
+      `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
+  const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
-    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):S.some(s=>s.fill||s.prevMissing)?spill(1,`${S.filter(s=>s.fill||s.prevMissing).length} 隻缺當日或前收`):spill(0,'正常')],
+    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
     ['營收／EPS（基本面）',D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}（市值、營收增長、機構持股、Beta）· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常')],
     ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">${D.asof} 之前嘅預計日，Nasdaq 日曆未見實際 EPS；${S.filter(pastDue).map(tk).join('、')}</div>`:spill(0,'正常')],
-    ['美國經濟數據','Nasdaq、ForexFactory（對照按月／按年）',hkFmt(D.econ_t||D.news_t),`今個星期同下個星期 ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc?spill(1,[late&&`${late} 項等數據源更新`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，')):spill(0,'正常')],
+    ['美國經濟數據','Nasdaq、ForexFactory（對照按月／按年）',hkFmt(D.econ_t||D.news_t),`今個星期同下個星期 ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc?spill(1,[late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞','Nasdaq',hkFmt(D.news_t),`${(D.news||[]).length} 條`, (D.news||[]).length?spill(0,'正常'):spill(2,'拎唔到')],
     ['盤前需知','Yahoo Finance（延遲報價）、US Treasury、Nasdaq','<span id="ab-pm-t">讀取中…</span>','美股交易日紐約時間約 05:50 整理一次 · <span id="ab-pm">讀取中…</span>','<span id="ab-pm-st"></span>'],
     ['恐懼與貪婪指數','CNN',hkFmt(D.built),D.fng?`${Math.round(D.fng.score)}`:'—', D.fng?spill(0,'正常'):spill(2,'拎唔到')],
@@ -3232,6 +3239,11 @@ const econZh=n=>{for(const [re,z] of ECON_ZH) if(re.test(n)) return z;
   if(m){ for(const [re,z] of FED_ROLE) if(re.test(m[1])) return `${z}${m[2]==='Testifies'?'作證':'講話'}（${m[1].replace(re,'')}）` }
   return null};
 let econAll=false, newsCat='all';
+function econCheck(e){
+  if(!e.checkedAt) return '未有呢項嘅核對時間';
+  const checked=Date.parse(e.checkedAt);
+  return `${checked>=Date.parse(e.u)?'公布時間後已查，來源仍未有實際值':'公布時間後未再核對'} · 上次核對 ${hkFmt(e.checkedAt)}（香港）`;
+}
 function econRows(){
   const now=Date.now(), E=(D.econ||[]).map(e=>({...e, t:e.u?Date.parse(e.u):null, key:e.imp===3||ECON_KEY.test(e.e||'')}));
   E.forEach(e=>{
@@ -3248,7 +3260,7 @@ const FETCH_UTC=[[12,50],[13,50],[14,50],[15,50],[18,20],[19,20],[22,30]];
 function nextFetch(){ const now=new Date();
   for(let i=0;i<8;i++) for(const [h,m] of FETCH_UTC){ const t=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+i,h,m), wd=new Date(t).getUTCDay();
     if(wd>=1&&wd<=5&&t>now) return new Date(t).toISOString() } return null }
-const ESTATE={done:['已公布','up'],late:['已到公布時間，等數據源更新','muted'],wait:['待公布','muted'],bad:['資料異常','down'],
+const ESTATE={done:['已公布','up'],late:['已到預定時間，實際值待核實','muted'],wait:['待公布','muted'],bad:['資料異常','down'],
   out:['已發布','up'],ended:['已結束','up'],live:['進行中','up'],soon:['未開始','muted'],hol:['假期','warntxt'],early:['提早收市','warntxt']};
 const ELINK=e=>e.link&&['out','ended','live'].includes(e.state)?` · <a href="${e.link}" target="_blank" rel="noopener">${/Press Conference/i.test(e.e)?'睇記者會（聯儲局網站）':/Minutes/i.test(e.e)?'聯儲局議息頁':'睇聲明原文（聯儲局網站）'}</a>`:'';
 const econWkEnd=()=>{const n=nyNow(); n.setDate(n.getDate()+(6-n.getDay())); return ymd(n)};
@@ -3261,7 +3273,7 @@ function drawEcon(){
   const next=E.filter(e=>e.key&&!e.hol&&e.t&&e.t>now).sort((a,b)=>a.t-b.t)[0];
   const card=d=>{const dd=new Date(d+'T12:00:00');
     return `<div class="panel tablewrap" style="padding:10px 12px"${d===today?' id="econ-today"':''}><h3 style="margin-bottom:6px"><span class="num">${d.slice(5)}</span> <span class="muted small">星期${WD[dd.getDay()]}${d===today?' · 今日':''}</span></h3><table><thead><tr><th>時間</th><th>數據</th><th>狀態</th><th class="r">實際</th><th class="r">預期</th><th class="r">前值</th></tr></thead><tbody>${days[d].sort((a,b)=>(!!b.hol-!!a.hol)||(a.t||0)-(b.t||0)).map(e=>{const z=e.hol?holName(e):econZh(e.e||''), [st,sc]=ESTATE[e.state];
-      return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
+      return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
       <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${e.a||'—'}</b></td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
   const ks=Object.keys(days).sort(), past=ks.filter(d=>d<today), rest=ks.filter(d=>d>=today);
   $('econ').innerHTML = (past.length?`<details class="panel" style="padding:10px 12px"><summary class="small" style="cursor:pointer">之前 ${past.length} 日嘅數據</summary><div style="display:grid;gap:12px;margin-top:10px">${past.map(card).join('')}</div></details>`:'')
