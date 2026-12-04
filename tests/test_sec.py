@@ -62,3 +62,23 @@ def test_new_report_gets_first_lookup_before_prior_quarter_retry(tmp_path, monke
     status=sec.supplement(rows,"2026-12-02",path)
     assert calls == [3,1,2]
     assert status["remaining"] == 3 and all(r["secReason"]=="noQuarter" for r in rows)
+
+def test_issuer_replay_skips_other_reports_and_preserves_restated_sec_values():
+    record = sec.issuer_metrics("DELL", "2026-11-24", {})
+    row = dict(qend="2026-07-31", fst=True)
+    sec.apply(row, record)
+    assert "fst" not in row and row["sq"] == 103.4 and row["eq"] == 286.8
+    assert row["secQuarter"]["metrics"]["eps"]["source"] == "issuer"
+    assert row["g3e"] is None
+    assert sec.issuer_metrics("DELL", "2026-08-31", {}) == {}
+    revised = deepcopy(record)
+    revised["eps"]["values"][0] = 9
+    assert sec.issuer_metrics("DELL", "2026-11-24", revised)["eps"]["values"][0] == 9
+
+
+def test_foreign_usd_quarterly_revenue_does_not_supply_adr_eps():
+    entries = [dict(fact("2026-07-01", "2026-09-30", 100), form="6-K")]
+    payload = {"cik": 1, "facts": {"ifrs-full": {"Revenue": {"units": {"USD": entries}}}}}
+    metrics = sec.extract(payload, "2026-10-26", "2026-12-03")
+    assert set(metrics) == {"revenue"} and metrics["revenue"]["values"][0] == 100
+    assert sec.unmatched_reason(payload, "2026-11-01", "2026-12-03") == "noNewTaggedFiling"

@@ -24,6 +24,8 @@ jobs:
         run: |
           python - <<'PY'
           import pathlib, tempfile
+          from collections import Counter
+          from datetime import date, timedelta
           import requests
           from kcdt.sec import supplement
           response = requests.get("https://kcxdt.github.io/data.json", timeout=30)
@@ -34,7 +36,17 @@ jobs:
           data = response.json()
           with tempfile.TemporaryDirectory() as tmp:
               before = sum(bool(s.get("fst")) for s in data["stocks"])
-              status = supplement(data["stocks"], data["asof"], pathlib.Path(tmp) / "sec.json")
+              cutoff = (date.fromisoformat(data["asof"]) - timedelta(days=7)).isoformat()
+              overdue = [s for s in data["stocks"] if s.get("fst") and s.get("erep", "9999") < cutoff]
+              pending = [s for s in data["stocks"] if s.get("fst")]
+              status = supplement(data["stocks"], data["asof"], pathlib.Path(tmp) / "sec.json",
+                                  max_calls=len(pending), seconds=200)
+              print("OVERDUE REVIEW", len(overdue))
+              for s in overdue:
+                  print("REVIEW", s["s"], s["erep"], s.get("secReason") if s.get("fst") else "complete",
+                        (s.get("secQuarter") or {}).get("end"), sorted((s.get("secQuarter") or {}).get("metrics", {})))
+              print("REMAINING", Counter(s.get("secReason") for s in pending if s.get("fst")))
+              print("COMPLETED", [s["s"] for s in pending if not s.get("fst")])
           after = sum(bool(s.get("fst")) for s in data["stocks"])
           print(data["asof"], status, "fully reconciled:", before-after)
           for s in data["stocks"]:

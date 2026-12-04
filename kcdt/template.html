@@ -1427,6 +1427,7 @@ const NEWFST = (D.checks||[]).some(c=>c.k==='fill');
 const fStale = s => NEWFST ? !!s.fst : !!(s.erep && s.fts && s.erep>=s.fts);
 // "2026 Q3（截至 09-30）": the fiscal quarter the revenue/EPS are from, by its end date
 const qTxt = s => s.qend ? `${s.qend.slice(0,7)} 季` : '未知';
+const quarterSource = s => Object.values(s.secQuarter.metrics).some(m=>m.source==='issuer')?'公司公告／財報':'SEC';
 const secSummary = s => Object.entries({eps:'EPS',revenue:'營收'}).map(([key,label])=>{
   const m=s.secQuarter.metrics[key];
   return label+(m?(m.comparable?' 已更新':m.prior===0?' 去年同期為零，同比不適用':' 已公布，去年同期待核實'):' 待補');
@@ -1434,9 +1435,9 @@ const secSummary = s => Object.entries({eps:'EPS',revenue:'營收'}).map(([key,l
 const secReason = s => s.secQuarter?secSummary(s):({
   queued:'今季輪候 SEC 核對',unavailable:'SEC 連線未完成',noCIK:'SEC 未對到公司代號',
   identity:'SEC 公司識別待核實',noFacts:'SEC 未有可讀財報數列',
-  noQuarter:'未配對到合資格嘅新季營收或 EPS',cached:'上次核對未補齊，等候再查'
+  noMatchingTag:'未有可用嘅美元營收或攤薄 EPS 標籤',noNewTaggedFiling:'已查標籤嘅申報日期早於今次放榜',noQuarter:'未配對到合資格嘅新季營收或 EPS',cached:'上次核對未補齊，等候再查'
 }[s.secReason]||'');
-const staleTag = s => s.secQuarter ? `<span class="fstale" title="SEC · ${esc(s.secQuarter.end)}">${secSummary(s)}</span>` : fStale(s) ? `<span class="fstale" title="${s.erep} 出咗業績，但數據仲係截至 ${s.qend||'?'} 嗰季（最後成功擷取 ${s.fts}）。相隔最少 12 小時，輪到更新時再試，直到拎到新一季；用嚟篩選要小心">業績後待更新</span>` : '';
+const staleTag = s => s.secQuarter ? `<span class="fstale" title="${quarterSource(s)} · ${esc(s.secQuarter.end)}">${secSummary(s)}</span>` : fStale(s) ? `<span class="fstale" title="${s.erep} 出咗業績，但數據仲係截至 ${s.qend||'?'} 嗰季（最後成功擷取 ${s.fts}）。相隔最少 12 小時，輪到更新時再試，直到拎到新一季；用嚟篩選要小心">業績後待更新</span>` : '';
 // No price for the last session: the close before it is carried forward (up to 3 days), so there is no change, volume or
 // new high/low for the day, and those stocks are left out of the day's counts
 const fillTag = s => s.fill ? `<span class="fstale fill" title="冇 ${D.asof} 報價，用 ${s.pxd||'之前'} 收市價補（補咗 ${s.fill} 日）。今日升跌、成交量同新高新低唔計呢隻">補價</span>` : '';
@@ -2323,7 +2324,7 @@ const COLS=[
   ['tt','趨勢',1,s=>`<td>${ttbar(s.tt)}</td>`,s=>s.tt,'趨勢模板 5 項中咗幾多項'],
   ['edate','下次業績（美東）',1,s=>`<td class="num small" style="white-space:nowrap">${edtxt(s)}</td>`,s=>edcsv(s),'美東日期＋盤前／盤後；包括已排期、來源預計及待確認日期'],
   ['erep','上次業績（美東）',0,s=>`<td class="num small" style="white-space:nowrap">${eltxt(s)}</td>`,s=>eLast(s)||'','已確認公布嘅日子；預計日過咗但未確認會註明'],
-  ['qend','資料季度',0,s=>`<td class="num small nowrap">${s.secQuarter?esc(s.secQuarter.end.slice(0,7)):s.qend?s.qend.slice(0,7):'<span class="muted">—</span>'}${s.secQuarter?' · SEC':fStale(s)?' <span class="down">舊</span>':''}<div class="muted">${s.fts?`${s.fts.slice(5)} 擷取`:'未有'}</div></td>`,s=>s.qend||'','營收／EPS 屬於邊一季（季度結束月份）；下面係最後成功擷取日期。「舊」= 出咗業績但仲係上一季'],
+  ['qend','資料季度',0,s=>`<td class="num small nowrap">${s.secQuarter?esc(s.secQuarter.end.slice(0,7)):s.qend?s.qend.slice(0,7):'<span class="muted">—</span>'}${s.secQuarter?' · '+quarterSource(s):fStale(s)?' <span class="down">舊</span>':''}<div class="muted">${s.fts?`${s.fts.slice(5)} 擷取`:'未有'}</div></td>`,s=>s.qend||'','營收／EPS 屬於邊一季（季度結束月份）；下面係最後成功擷取日期。「舊」= 出咗業績但仲係上一季'],
 ];
 const COLK=Object.fromEntries(COLS.map(c=>[c[0],c]));
 // 板塊 (Sector) is always shown (on phones it is under the ticker); 細分行業 (Industry) is one switch, kept apart from the sets
@@ -3065,11 +3066,15 @@ DRAW.about = () => {
     .filter(([,items])=>items.length).map(([label,items])=>spill(1,`${items.length} 隻${label}`)+
       `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
   const sec=D.secStatus;
-  const secProgress=sec?.remaining!=null ? `<div class="small">今輪查 ${sec.checked} 隻 · 已補齊 ${sec.complete} 隻 · 部分補齊 ${sec.partial} 隻 · 仍待補 ${sec.remaining} 隻</div>` : '';
+  const gaps=Object.entries({mcap:'市值',sq:'季度營收增長',sa:'年度營收增長',inst:'機構持股',beta:'Beta'}).map(([key,label])=>{
+    const missing=S.filter(s=>s[key]==null);
+    return missing.length?`<details class="coverage-gap" data-field="${key}"><summary>${label} · ${missing.length} 隻</summary></details>`:'';
+  }).join('');
+  const secProgress=sec?.remaining!=null ? `<div class="small">本輪待補 ${sec.pending} 隻 → 已齊 ${sec.complete} 隻 → 仍待補 ${sec.remaining} 隻（其中 ${sec.partial} 隻部分齊）<br>今次 SEC 公司財報查詢：${sec.checked} 次</div>` : '';
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
     ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
-    ['營收／EPS（基本面）',D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}（市值、營收增長、機構持股、Beta）· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
+    ['營收／EPS（基本面）',D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
     ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">${D.asof} 之前嘅預計日，Nasdaq 日曆未見實際 EPS；${S.filter(pastDue).map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據','Nasdaq、ForexFactory（對照按月／按年）',hkFmt(D.econ_t||D.news_t),`今個星期同下個星期 ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc?spill(1,[late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞','Nasdaq',hkFmt(D.news_t),`${(D.news||[]).length} 條`, (D.news||[]).length?spill(0,'正常'):spill(2,'拎唔到')],
@@ -3107,6 +3112,11 @@ DRAW.about = () => {
     if($('ab-late-all')) $('ab-late-all').onclick=e=>{ $('ab-late-more').hidden=false; e.target.remove() };
   }
   $('dstbody').innerHTML=rows.map(r=>`<tr><td><b>${r[0]}</b></td><td class="small" data-l="來源">${r[1]}</td><td class="num small" data-l="最後更新">${r[2]}</td><td class="small" data-l="覆蓋">${r[3]}</td><td>${r[4]}</td></tr>`).join('');
+  document.querySelectorAll('.coverage-gap').forEach(el=>el.ontoggle=()=>{
+    if(!el.open || el.querySelector('p')) return;
+    const symbols=S.filter(s=>s[el.dataset.field]==null);
+    el.insertAdjacentHTML('beforeend',`<p class="small">${symbols.map(tk).join('、')}</p>`);
+  });
   if($('ab-stale')) $('ab-stale').onclick=()=>{ FRESH='stale' };
   reportJSON('pm/index.json').then(p=>{ PM=p.filter(pmSession);
     const want=pmWant(), last=pmLatest(), ok=!!last&&last>=want;
@@ -3915,7 +3925,7 @@ function showStock(t, from){
     stat('預測 EPS（今年 / 明年）', pair(s.e0,s.e1)), stat('預測營收（今年 / 明年）', pair(s.r0,s.r1)),
     stat('上市', s.ipo!=null?f(s.ipo,1)+' 年':'—'), stat('上次公布（美東）', eltxt(s,true)), stat('下次公布（美東）', edtxt(s)),
     ...(s.secReason&&!s.secQuarter?[stat('SEC 補數狀態',secReason(s))]:[]),
-    stat('營收／EPS 數據', s.secQuarter?`${s.secQuarter.end} · ${secSummary(s)}`:`${s.qend?`截至 ${s.qend} 嗰季`:'—'}<br><span class="muted small">最後成功擷取 ${s.fts||'未有'}${fStale(s)?` · <span class="down">${s.erep} 出咗業績，等緊新一季（每 12 小時自動再試）</span>`:''}</span>`),
+    stat('營收／EPS 數據', s.secQuarter?`${s.secQuarter.end} · ${secSummary(s)} ${Object.entries(s.secQuarter.metrics).map(([key,m])=>`<a href="${esc(m.url)}" target="_blank" rel="noopener">${key==='eps'?'EPS':'營收'}原文 ↗</a>`).join(' ')}`:`${s.qend?`截至 ${s.qend} 嗰季`:'—'}<br><span class="muted small">最後成功擷取 ${s.fts||'未有'}${fStale(s)?` · <span class="down">${s.erep} 出咗業績，等緊新一季（每 12 小時自動再試）</span>`:''}</span>`),
   ].join('');
   $('s-ttn').textContent=`${s.tt} / 5`;
   const c=s.c, ok=b=>b?'<span class="ok">✓</span>':'<span class="no">✗</span>';
