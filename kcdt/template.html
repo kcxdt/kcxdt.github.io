@@ -679,6 +679,15 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
 #v-close td .ov-co{white-space:normal;max-width:15em}
 @media (max-width:640px){#v-close .cl-barc{display:none}}
 @media (max-width:900px){.cl-2{grid-template-columns:minmax(0,1fr)}}
+
+.research-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.research-card{padding:16px;background:var(--raise);border:1px solid var(--line);border-radius:10px;display:grid;gap:6px}
+.research-card strong{font-size:clamp(20px,2vw,28px);line-height:1.3}
+.research-section{margin:14px 0}.research-section h3{margin:0 0 10px}
+.research-card span,.research-card small,.research-row small,#sec-count,#sec-rows small,#wlbody small{color:var(--muted)}
+.research-row{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 16px;padding:8px 0;border-bottom:1px solid var(--line)}
+.research-row small{margin-left:auto}#sec-rows small,#wlbody small{display:block;font-size:12px}
+#v-public .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 </style>
 
 <div class="wrap">
@@ -2679,7 +2688,7 @@ async function wlSaveList(l){ if(!l.saved && l.id!==WL_DEF[0].id && !WLISTS[0].s
 const wlNotReady = () => { if(!WL_ERR) return false; wlMsg('自選清單未讀到，請先撳「重試」'); return true };
 const star = t => `<button class="star" data-w="${t}" aria-pressed="${WL.has(t)}" title="${WL.has(t)?'喺自選清單（撳一下移除）':'加入自選清單'}" aria-label="${WL.has(t)?'移除自選':'加入自選'} ${t}">${WL.has(t)?'★':'☆'}</button>`;
 function wlMsg(t){ const e=$('toast'); e.textContent=t; e.hidden=false; clearTimeout(wlMsg.t); wlMsg.t=setTimeout(()=>e.hidden=true,3500) }
-function wlStars(){ document.querySelectorAll('.star[data-w]').forEach(b=>{const t=b.dataset.w, on=WL.has(t); b.setAttribute('aria-pressed',on); b.textContent=on?'★':'☆';
+function wlStars(){ if(D.publicSources && $('research-focus')) $('research-focus').innerHTML=watchFocus(); document.querySelectorAll('.star[data-w]').forEach(b=>{const t=b.dataset.w, on=WL.has(t); b.setAttribute('aria-pressed',on); b.textContent=on?'★':'☆';
   b.title=on?'喺自選清單（撳一下移除）':'加入自選清單'; b.setAttribute('aria-label',`${on?'移除自選':'加入自選'} ${t}`)});
   const ws=$('s-wl'); if(ws) ws.textContent=WL.has(ws.dataset.w)?'★ 已喺自選（撳一下移除）':'☆ 加入自選';
   $('side-wl').textContent=WL.size; drawStamps(); if(drawn.overview) DRAW.overview() }  // sidebar count and the 今日總覽 list follow every change
