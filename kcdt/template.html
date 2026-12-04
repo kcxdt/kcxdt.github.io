@@ -3102,11 +3102,6 @@ DRAW.about = () => {
   const LT=S.filter(fStale), dd=d=>d?Math.max(0,Math.round((Date.parse(D.asof)-Date.parse(d))/864e5)):null;
   const grp=s=>WL.has(s.s)?0:passKC(s)?1:2, GN=['自選','符合 KC 條件',''];
   LT.sort((a,b)=>grp(a)-grp(b)||(a.erep||'').localeCompare(b.erep||'')||a.s.localeCompare(b.s));
-  document.querySelectorAll('.coverage-gap').forEach(el=>el.ontoggle=()=>{
-    if(!el.open || el.querySelector('p')) return;
-    const symbols=S.filter(s=>s[el.dataset.field]==null);
-    el.insertAdjacentHTML('beforeend',`<p class="small">${symbols.map(tk).join('、')}</p>`);
-  });
   $('ab-late').hidden=!LT.length;
   if(LT.length){ const nm=LT.filter(s=>grp(s)===0).length, row=s=>`<tr><td>${tk(s)}${GN[grp(s)]?` <span class="ov-tag">${GN[grp(s)]}</span>`:''}</td><td class="num">${s.erep||'—'}</td><td class="r num">${dd(s.erep)==null?'—':dd(s.erep)+' 日'}</td><td class="num">${s.fts||'未有'}</td><td class="num">${s.qend||'—'}</td><td class="small" style="color:var(--warm)">${s.secQuarter?secSummary(s):s.issuer?`公司已公布 · ${tk(s)} 睇原文數字，篩選數列待補`:s.reportSource?`<a href="${esc(s.reportSource)}" target="_blank" rel="noopener">睇公司公告 ↗</a> · 篩選數列待補`:'待取得'}${s.secReason&&!s.secQuarter?`<div>${secReason(s)}</div>`:''}<div class="muted">${s.fattempt?`上次嘗試 ${hkFmt(new Date(s.fattempt*1000).toISOString())} · 最早再試 ${hkFmt(new Date((s.fattempt+43200)*1000).toISOString())} 香港 · 連續未補齊 ${s.ffails??0} 次`:'未有逐次紀錄'}</div></td></tr>`;
     $('ab-late').innerHTML=`<div class="sechead"><h3>基本面待更新名單 <span class="muted small">${LT.length} 隻出咗業績，數據仲係上一季${WL.size?` · 你嘅自選股 ${nm} 隻`:''}</span></h3></div>
@@ -3117,6 +3112,11 @@ DRAW.about = () => {
     if($('ab-late-all')) $('ab-late-all').onclick=e=>{ $('ab-late-more').hidden=false; e.target.remove() };
   }
   $('dstbody').innerHTML=rows.map(r=>`<tr><td><b>${r[0]}</b></td><td class="small" data-l="來源">${r[1]}</td><td class="num small" data-l="最後更新">${r[2]}</td><td class="small" data-l="覆蓋">${r[3]}</td><td>${r[4]}</td></tr>`).join('');
+  document.querySelectorAll('.coverage-gap').forEach(el=>el.ontoggle=()=>{
+    if(!el.open || el.querySelector('p')) return;
+    const symbols=S.filter(s=>s[el.dataset.field]==null);
+    el.insertAdjacentHTML('beforeend',`<p class="small">${symbols.map(tk).join('、')}</p>`);
+  });
   if($('ab-stale')) $('ab-stale').onclick=()=>{ FRESH='stale' };
   reportJSON('pm/index.json').then(p=>{ PM=p.filter(pmSession);
     const want=pmWant(), last=pmLatest(), ok=!!last&&last>=want;

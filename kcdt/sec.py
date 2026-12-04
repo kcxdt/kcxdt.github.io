@@ -20,6 +20,10 @@ METRICS = {
 # Consolidated GAAP quarterly rows in the issuer releases, in USD millions
 # except diluted EPS. The event and both period ends are explicit.
 ISSUER_QUARTERS = {
+    ("BBY", "2026-11-24"): ("2026-10-31", "2025-11-01", (10236, 9672), (1.66, 0.66),
+        "https://investors.bestbuy.com/News--Events/news/news-details/2026/Best-Buy-Reports-Third-Quarter-Results/default.aspx"),
+    ("SJM", "2026-11-24"): ("2026-10-31", "2025-10-31", (2283.2, 2330.1), (2.32, 2.26),
+        "https://investors.jmsmucker.com/news/news-details/2026/The-J-M--Smucker-Co--Announces-Fiscal-Year-2027-Second-Quarter-Results-and-Updates-Full-Year-Fiscal-2027-Outlook/default.aspx"),
     ("A", "2026-11-23"): ("2026-10-31", "2025-10-31", (2040, 1861), (1.59, 1.53),
         "https://www.investor.agilent.com/news-and-events/news/news-details/2026/Agilent-Reports-Fourth-Quarter-Fiscal-Year-2026-Financial-Results/default.aspx"),
     ("DELL", "2026-11-24"): ("2026-10-30", "2025-10-31", (54937, 27005), (8.82, 2.28),
