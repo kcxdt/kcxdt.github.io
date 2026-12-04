@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+HK:wght@400;500;600;700&family=Noto+Serif+HK:wght@900&display=swap">
 <script>try{if(JSON.parse(localStorage.getItem('kcdt.theme'))==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
 <style>
+.source-credit{font-size:13px;color:var(--muted);margin:5px 0 12px;line-height:1.5}.source-credit a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 /* Layout: one page with tabs (大市 / 機會 / 選股器 / 業績) plus a stock page at #s/TICKER. */
 :root{
   /* neutral charcoal (KC, round 9): blue = selected / primary; green, red, yellow only for status */
@@ -679,15 +680,6 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
 #v-close td .ov-co{white-space:normal;max-width:15em}
 @media (max-width:640px){#v-close .cl-barc{display:none}}
 @media (max-width:900px){.cl-2{grid-template-columns:minmax(0,1fr)}}
-
-.research-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
-.research-card{padding:16px;background:var(--raise);border:1px solid var(--line);border-radius:10px;display:grid;gap:6px}
-.research-card strong{font-size:clamp(20px,2vw,28px);line-height:1.3}
-.research-section{margin:14px 0}.research-section h3{margin:0 0 10px}
-.research-card span,.research-card small,.research-row small,#sec-count,#sec-rows small,#wlbody small{color:var(--muted)}
-.research-row{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 16px;padding:8px 0;border-bottom:1px solid var(--line)}
-.research-row small{margin-left:auto}#sec-rows small,#wlbody small{display:block;font-size:12px}
-#v-public .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 </style>
 
 <div class="wrap">
@@ -1253,7 +1245,7 @@ const indTxt = s => s.ind||'未知';
 // The stock rows (most of the page's weight) come in stocks.js, loaded alongside the page: 大市 draws straight away
 // from D, and everything that reads S waits for stocksReady() further down.
 const S = [], BY = {};
-let READY = !!D.publicSources;
+let READY = false;
 const Store = { // per-browser settings
   get(k,d){try{const v=localStorage.getItem('kcdt.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},
   set(k,v){try{localStorage.setItem('kcdt.'+k,JSON.stringify(v))}catch(e){}}};
@@ -1320,7 +1312,7 @@ document.addEventListener('click',e=>{ const b=e.target.closest('button.csort');
 // ---------- update times, stale data warning ----------
 const nyNow = () => new Date(new Date().toLocaleString('en-US',{timeZone:'America/New_York'}));
 // ---------- delayed prices (at least 15 minutes old) from the kcdt-timer Worker; only for looking, no signal uses them ----------
-const LIVE_URL=D.publicSources?'':'https://kcdt-timer.chovy723.workers.dev';  // the Worker's address, e.g. https://kcdt-timer.<name>.workers.dev ; empty = the feature stays hidden
+const LIVE_URL='https://kcdt-timer.chovy723.workers.dev';  // the Worker's address, e.g. https://kcdt-timer.<name>.workers.dev ; empty = the feature stays hidden
 if(!LIVE_URL) document.documentElement.classList.add('nolive');  // hides the 延遲價 column until the address is set
 // the stock page's ticker from #s/NVDA or #s/NVDA@2026-10-29 (opened from a history date); pageEtf() for #e/NVDL
 const pageSym=()=>location.hash.startsWith('#s/')?decodeURIComponent(location.hash.slice(3)).split('@')[0]:null;
@@ -1455,7 +1447,7 @@ let FCOV = D.fcov || [0,0];
 const nfmt = n => n.toLocaleString('en-US');
 let fcovTxt = '';
 // One status row for every page: 價格截至／新聞更新／待更新, the exact times one tap away
-const drawStamps = () => { if(D.publicSources) return; const box=$('stamps'), open=box.open, ck=k=>(D.checks||[]).find(c=>c.k===k), late=ck('late'), fill=ck('fill');
+const drawStamps = () => { const box=$('stamps'), open=box.open, ck=k=>(D.checks||[]).find(c=>c.k===k), late=ck('late'), fill=ck('fill');
   const todo=[late&&late.n&&`基本面 <span class="nw">${nfmt(late.n)} 隻</span>`, fill&&fill.n&&`收市價 <span class="nw">${fill.n} 隻待補齊</span>`].filter(Boolean);
   const fl=READY?S.filter(s=>s.fill):[], fw=fl.filter(s=>WL.has(s.s));
   const dot=$('side-dot')?$('side-dot').className:'';
@@ -1474,7 +1466,6 @@ const drawStamps = () => { if(D.publicSources) return; const box=$('stamps'), op
 // From 16:30 on a trading day until 19:00 New York a missing close shows as 「更新緊」; after that it is a warning.
 // Market holidays come from the build (kcdt/mkt.py), so a holiday never counts as a missed day.
 (function(){
-  if(D.publicSources){ $('stamps').hidden=true; $('side-st').textContent='官方來源'; return }
   const HOL=new Set(D.mhol||[]), trading=d=>{const w=new Date(d+'T12:00:00Z').getUTCDay(); return w>0&&w<6&&!HOL.has(d)};
   const P=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
   const today=`${P.year}-${P.month}-${P.day}`, mins=(+P.hour)*60+(+P.minute);
@@ -1542,7 +1533,6 @@ function listingRow(t){
   return record && Object.hasOwn(D.listings,t) ? {s:t,...record} : null;
 }
 function watchStock(t){
-  if(D.publicSources && publicTicker(t)) return {s:t,n:D.directory?.[t]?.name||t};
   const e=etfIndex()[t];
   if(e) return {s:t,n:e.n,isEtf:true};
   return BY[t] || listingRow(t) || (Object.hasOwn(D.special||{},t)?{s:t,n:D.special[t].name}:null);
@@ -1556,7 +1546,6 @@ function qMatches(raw){
     const add=(row,etf=false)=>catalog.set(row.s,{row,etf,name:(row.n||'').toUpperCase()});
     for(const [s,r] of Object.entries(D.listings||{})) add({s,...r});
     for(const [s,r] of Object.entries(D.special||{})) add({s,n:r.name});
-    for(const [s,entry] of Object.entries(D.directory||{})) add({s,n:entry.name});
     S.forEach(row=>add(row));
     Object.values(etfIndex()).forEach(row=>add(row,true));
     searchCatalog=[...catalog.values()];
@@ -1588,7 +1577,6 @@ function qDraw(){
       [etf?'ETF':row.ndx?'Nasdaq-100':'',tag].filter(Boolean).join(' · '),'');
   }
   if(m.related.length) h+='<div class="qh">相關 ETF</div>'+m.related.map(etfRow).join('');
-  if(!h && D.publicSources && publicTicker(m.q)) h=qRow('#s/'+m.q,m.q,'以代號開啟圖表','');
   if(!h) h=`<div class="qn">搵唔到「${esc(m.q)}」。請核對公司名或代號。交易所名冊會喺每日收市更新時同步。</div>`;
   else if(m.choose) h+='<div class="qf">未有完全吻合嘅代號。撳結果或者用方向鍵揀，再按 Enter。</div>';
   if([...m.shown.filter(i=>i.etf).map(i=>i.row),...m.related].some(e=>e.k==='L'||e.k==='S'))
@@ -1622,7 +1610,6 @@ const drawn = {};
 function route(){
   const h = decodeURIComponent(location.hash.slice(1)) || 'overview';
   let v = h.startsWith('s/') ? 'stock' : h.startsWith('e/') ? 'etf' : (['overview','close','market','pm','ideas','watch','screener','earnings','news','journal','history','about','playbook'].includes(h)?h:'overview');
-  if(D.publicSources && !['journal','watch','playbook'].includes(v)){ publicRoute(v,h); return }
   if(!READY && v!=='market' && v!=='overview' && v!=='close' && v!=='playbook') v='wait';  // needs the stock rows: stocksReady() calls route() again
   // #s/CLMB@2026-10-29 = opened from the 歷史 page's 10-29 snapshot: the stock page says it shows the latest data
   const sT=v==='stock'?h.slice(2).split('@')[0]:null, sFrom=v==='stock'?h.split('@')[1]||null:null;
@@ -1834,7 +1821,6 @@ function ovDelta(dp){
     <details class="ov-more"><summary>計算方法與資料限制</summary><ul class="small muted">
       <li>每行只寫變化；分數、百分比本身睇下面張卡。預設只顯示最多 3 項有變或者要留意嘅（轉燈、KC 條件、自選、參與度變 3 個百分點以上、情緒換區或 VIX 變 10% 以上）。</li>
       <li>風險分係 趨勢指標（0–100），唔係跌市機率；分數升 = 風險高咗。</li>
-      ${lc.map(c=>`<li>${c.t.n}：${lightTxt(c)}</li>`).join('')}
       <li>KC 條件 = 選股器嘅預設條件。「新入選／跌出」只計價格、均線、成交量呢啲技術條件變咗；基本面補齊或者換新一季先入選嘅，另外寫喺「資料更新」，唔係新訊號。</li>
       <li>只係數據整理，唔係買賣建議。</li></ul></details></article>`;
 }
@@ -1887,7 +1873,7 @@ DRAW.overview = () => {
     : `<div class="tablewrap"><table><thead><tr><th>代號／公司</th><th class="r">收市</th><th class="r">今日 %</th><th class="r">RS</th><th class="r">距 50 日線 %</th><th>下次業績（美東）</th></tr></thead><tbody>${mine.slice(0,8).map(s=>
         `<tr><td>${tk(s)}<span class="ov-co">${esc(shortN(s.n))}</span></td><td class="r num">${f(s.c)}</td><td class="r num ${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</td><td class="r num">${s.rsr??'—'}</td><td class="r num ${cls(s.d50)}">${sgn(s.d50,1)}</td><td class="num">${earningsCell(s)}</td></tr>`).join('')}</tbody></table></div><p class="explain" style="margin-top:8px">${EXP_RS()}</p>${mine.length>8?`<p style="margin-top:10px">顯示頭 8 隻，共 ${mine.length} 隻。</p>`:''}`;
   $('v-overview').innerHTML = `
-    <header class="ov-head"><div><h2>睇清市況，<span>再聚焦機會。</span></h2></div><a class="ov-go" href="#screener">開始選股 →</a></header>
+    <header class="ov-head"><div><h2>睇清市況，<span>再聚焦機會。</span></h2></div><a class="ov-go" href="#screener">開始選股 →</a></header>${sourceLine(['yahoo','nasdaq'],closeStamp)}
     ${Store.get('guide1',0)?'':`<div class="ov-guide" role="note"><div class="ov-gh"><b>第一次用？3 步：</b><button class="tog" type="button" id="guide-x">知道喇，唔再顯示</button></div><ol>
       <li><span>1</span><details><summary>睇市況：大市係低風險定警戒</summary><p class="muted small">先睇下面「較昨日有咩變化」同「趨勢風險」。想知開市前要留意咩，睇 <a href="#pm">盤前需知</a>。</p></details></li>
       <li><span>2</span><details><summary>揀股：睇今日研究清單或者用選股器</summary><p class="muted small">「今日研究清單」列出今日新符合 KC 條件嘅股票；想自己揀條件就去 <a href="#screener">選股器</a>。撳代號會開個股頁。</p></details></li>
@@ -1938,7 +1924,7 @@ DRAW.close = () => {
   const mv=(L,ttl)=>`<article class="panel"><h3 style="margin-bottom:8px">${ttl}</h3>${!READY?'<p class="muted small">載入緊股票數據…</p>':`<div class="tablewrap"><table><thead><tr><th>代號／公司</th><th class="r">收市</th><th class="r">今日 %</th><th class="r">相對成交</th><th class="r">RS</th></tr></thead><tbody>${L.map(s=>
     `<tr><td>${tk(s)}<span class="ov-co">${esc(shortN(s.n))}</span></td><td class="r num">${f(s.c)}</td><td class="r num ${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</td><td class="r num">${s.rvol==null?'—':f(s.rvol,1)+' 倍'}</td><td class="r num">${s.rsr??'—'}</td></tr>`).join('')}</tbody></table></div><p class="explain">相對成交 = 今日成交量 ÷ 50 日平均（2 倍即平時兩倍）。${EXP_RS()}</p>`}</article>`;
   $('v-close').innerHTML = `
-    <header class="cl-head"><h2>收市後分析</h2><span class="muted small">${D.asof}${wdZh(D.asof)} 美股收市 · 網站更新 ${hkFmt(D.built)}（香港時間） · 由收市數據自動整理，唔係建議</span></header>
+    ${sourceLine(['yahoo','nasdaq'],closeStamp)}<header class="cl-head"><h2>收市後分析</h2><span class="muted small">${D.asof}${wdZh(D.asof)} 美股收市 · 網站更新 ${hkFmt(D.built)}（香港時間） · 由收市數據自動整理，唔係建議</span></header>
     <div class="ov-3">
       <article class="ov-card"><div class="ov-lab">趨勢風險 <small>規則分數，唔係跌市機率</small></div>
         ${Z.map(z=>`<div class="ov-risk"><span>${z.t.n}</span><strong class="num">${z.p}<small> /100</small></strong><span class="ov-track"><b style="width:${z.p}%;background:var(${z.z[1]})"></b></span><span class="pill p${z.l}">${z.z[0]}</span></div>`).join('')}
@@ -2688,7 +2674,7 @@ async function wlSaveList(l){ if(!l.saved && l.id!==WL_DEF[0].id && !WLISTS[0].s
 const wlNotReady = () => { if(!WL_ERR) return false; wlMsg('自選清單未讀到，請先撳「重試」'); return true };
 const star = t => `<button class="star" data-w="${t}" aria-pressed="${WL.has(t)}" title="${WL.has(t)?'喺自選清單（撳一下移除）':'加入自選清單'}" aria-label="${WL.has(t)?'移除自選':'加入自選'} ${t}">${WL.has(t)?'★':'☆'}</button>`;
 function wlMsg(t){ const e=$('toast'); e.textContent=t; e.hidden=false; clearTimeout(wlMsg.t); wlMsg.t=setTimeout(()=>e.hidden=true,3500) }
-function wlStars(){ if(D.publicSources && $('research-focus')) $('research-focus').innerHTML=watchFocus(); document.querySelectorAll('.star[data-w]').forEach(b=>{const t=b.dataset.w, on=WL.has(t); b.setAttribute('aria-pressed',on); b.textContent=on?'★':'☆';
+function wlStars(){ document.querySelectorAll('.star[data-w]').forEach(b=>{const t=b.dataset.w, on=WL.has(t); b.setAttribute('aria-pressed',on); b.textContent=on?'★':'☆';
   b.title=on?'喺自選清單（撳一下移除）':'加入自選清單'; b.setAttribute('aria-label',`${on?'移除自選':'加入自選'} ${t}`)});
   const ws=$('s-wl'); if(ws) ws.textContent=WL.has(ws.dataset.w)?'★ 已喺自選（撳一下移除）':'☆ 加入自選';
   $('side-wl').textContent=WL.size; drawStamps(); if(drawn.overview) DRAW.overview() }  // sidebar count and the 今日總覽 list follow every change
@@ -2774,7 +2760,6 @@ function drawWatch(){
   const gone=[...WL.keys()].filter(t=>!watchStock(t));
   wlSummary(all.map(r=>BY[r.id]).filter(Boolean));
   $('wlbody').innerHTML = rows.map(r=>{
-    if(D.publicSources) return publicWatchRow(r,many);
     const special=(D.special||{})[r.id];
     if(special) return `<tr><td>${star(r.id)}${tk({s:r.id})}</td><td colspan="13">${esc(special.label)} · ${esc(r.note||'')}</td></tr>`;
     const s=watchStock(r.id), ch=BY[r.id]?stockChanges(s):[];
@@ -4047,7 +4032,37 @@ function stocksFailed(){ if(READY) return;
   $('wait-msg').innerHTML='<b>股票數據載入唔到。</b>可能係網絡問題，<a href="javascript:location.reload()">重新整理</a>再試。大市頁唔受影響。';
   $('q').disabled=true; $('q').placeholder='股票數據載入唔到，請重新整理' }
 
-if(D.publicSources) setupPublicViews();
+// Keep attribution beside the section, with the timestamp for that particular feed.
+const sourceLinks = {
+  yahoo:['Yahoo Finance','https://finance.yahoo.com/'],
+  nasdaq:['Nasdaq','https://www.nasdaq.com/'],
+  forex:['Forex Factory（事件口徑對照）','https://www.forexfactory.com/calendar'],
+  cnn:['CNN Fear & Greed','https://www.cnn.com/markets/fear-and-greed'],
+  sec:['SEC EDGAR（財報補充）','https://www.sec.gov/edgar/search/'],
+  treasury:['US Treasury','https://home.treasury.gov/resource-center/data-chart-center/interest-rates'],
+  fred:['FRED（國債息後備）','https://fred.stlouisfed.org/']
+};
+function sourceLine(keys, stamp=''){
+  const links=keys.map(k=>{const [label,url]=sourceLinks[k];return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`});
+  return `<p class="source-credit">${stamp?esc(stamp)+' · ':''}來源：${links.join('、')}</p>`;
+}
+const closeStamp = D.asof?'美東 '+D.asof+' 收市':'';
+const fetchedStamp = iso=>iso?'擷取 '+hkFmt(iso)+'（香港時間）':'';
+for(const [heading,keys,date] of [
+  ['h-econ',['nasdaq','forex'],fetchedStamp(D.econ_t||D.news_t)],
+  ['h-news',['nasdaq'],fetchedStamp(D.news_t)],
+  ['h-earn',['nasdaq','yahoo'],fetchedStamp(D.built)],
+  ['h-fng',['cnn'],fetchedStamp(D.built)],
+  ['h-idx',['yahoo'],closeStamp],['h-breadth',['yahoo'],closeStamp],
+  ['h-sector',['yahoo'],closeStamp],['h-map',['yahoo'],closeStamp],
+  ['h-wl',['yahoo','nasdaq'],closeStamp],['h-scr',['yahoo','nasdaq','sec'],closeStamp],
+  ['h-pm',['yahoo','treasury','fred','nasdaq'],''],
+  ['s-name',['yahoo','nasdaq','sec'],closeStamp]
+]){
+  const h=$(heading);
+  const group=h.closest('.sechead,.row')||h.closest('h2')||h;
+  group.insertAdjacentHTML('afterend',sourceLine(keys,date));
+}
 window.addEventListener('hashchange', route);
 route();
 wlReload();

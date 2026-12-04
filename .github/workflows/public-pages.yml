@@ -1,45 +1,9 @@
-name: Public Pages
+name: Public Pages (retired)
 on:
-  push:
-    branches: [main]
-  pull_request:
-  schedule:
-    - cron: '15 12,13,14,15,16,20 * * 1-5'
   workflow_dispatch:
-
-permissions:
-  contents: read
-
+permissions: {}
 jobs:
-  build:
+  retired:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m unittest tests.test_public_site
-      - run: node --check kcdt/public-views.js && node tests/test_worker_quotes.mjs
-      - run: python -m kcdt.public_site public-pages
-        env:
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-      - uses: actions/upload-pages-artifact@v3
-        if: github.ref == 'refs/heads/main'
-        with:
-          path: public-pages
-  deploy:
-    if: github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@v4
+      - run: echo "Daily update publishes the full site."
