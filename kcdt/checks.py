@@ -68,8 +68,9 @@ def run(data, today=None, now=None):
     n = len(st)
 
     part, full = coverage(st)
+    share = f"{full / part:.1%}" if part else "—"
     add(0 if full >= part * 0.8 else 1,
-        f"基本面覆蓋：{part:,} 隻有部分資料，{full:,} 隻齊備預設篩選所需資料（市值、營收增長、機構持股、Beta）")
+        f"基本面覆蓋：{part:,} 隻有部分資料，{full:,} 隻齊備預設篩選所需資料（佔有紀錄股票 {share}，提示門檻 80%）")
 
     # a fetch that came back empty (13 Nov 2026: Yahoo refused every call and 41 records lost market cap, industry and
     # beta, AMAT and CSCO among them, while the status page said 正常)
