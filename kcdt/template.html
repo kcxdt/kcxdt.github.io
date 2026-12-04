@@ -1244,7 +1244,7 @@ const indTxt = s => s.ind||'未知';
 // The stock rows (most of the page's weight) come in stocks.js, loaded alongside the page: 大市 draws straight away
 // from D, and everything that reads S waits for stocksReady() further down.
 const S = [], BY = {};
-let READY = false;
+let READY = !!D.publicSources;
 const Store = { // per-browser settings
   get(k,d){try{const v=localStorage.getItem('kcdt.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},
   set(k,v){try{localStorage.setItem('kcdt.'+k,JSON.stringify(v))}catch(e){}}};
@@ -1311,7 +1311,7 @@ document.addEventListener('click',e=>{ const b=e.target.closest('button.csort');
 // ---------- update times, stale data warning ----------
 const nyNow = () => new Date(new Date().toLocaleString('en-US',{timeZone:'America/New_York'}));
 // ---------- delayed prices (at least 15 minutes old) from the kcdt-timer Worker; only for looking, no signal uses them ----------
-const LIVE_URL='https://kcdt-timer.chovy723.workers.dev';  // the Worker's address, e.g. https://kcdt-timer.<name>.workers.dev ; empty = the feature stays hidden
+const LIVE_URL=D.publicSources?'':'https://kcdt-timer.chovy723.workers.dev';  // the Worker's address, e.g. https://kcdt-timer.<name>.workers.dev ; empty = the feature stays hidden
 if(!LIVE_URL) document.documentElement.classList.add('nolive');  // hides the 延遲價 column until the address is set
 // the stock page's ticker from #s/NVDA or #s/NVDA@2026-10-29 (opened from a history date); pageEtf() for #e/NVDL
 const pageSym=()=>location.hash.startsWith('#s/')?decodeURIComponent(location.hash.slice(3)).split('@')[0]:null;
@@ -1446,7 +1446,7 @@ let FCOV = D.fcov || [0,0];
 const nfmt = n => n.toLocaleString('en-US');
 let fcovTxt = '';
 // One status row for every page: 價格截至／新聞更新／待更新, the exact times one tap away
-const drawStamps = () => { const box=$('stamps'), open=box.open, ck=k=>(D.checks||[]).find(c=>c.k===k), late=ck('late'), fill=ck('fill');
+const drawStamps = () => { if(D.publicSources) return; const box=$('stamps'), open=box.open, ck=k=>(D.checks||[]).find(c=>c.k===k), late=ck('late'), fill=ck('fill');
   const todo=[late&&late.n&&`基本面 <span class="nw">${nfmt(late.n)} 隻</span>`, fill&&fill.n&&`收市價 <span class="nw">${fill.n} 隻待補齊</span>`].filter(Boolean);
   const fl=READY?S.filter(s=>s.fill):[], fw=fl.filter(s=>WL.has(s.s));
   const dot=$('side-dot')?$('side-dot').className:'';
@@ -1465,6 +1465,7 @@ const drawStamps = () => { const box=$('stamps'), open=box.open, ck=k=>(D.checks
 // From 16:30 on a trading day until 19:00 New York a missing close shows as 「更新緊」; after that it is a warning.
 // Market holidays come from the build (kcdt/mkt.py), so a holiday never counts as a missed day.
 (function(){
+  if(D.publicSources){ $('stamps').hidden=true; $('side-st').textContent='官方來源'; return }
   const HOL=new Set(D.mhol||[]), trading=d=>{const w=new Date(d+'T12:00:00Z').getUTCDay(); return w>0&&w<6&&!HOL.has(d)};
   const P=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
   const today=`${P.year}-${P.month}-${P.day}`, mins=(+P.hour)*60+(+P.minute);
@@ -1532,6 +1533,7 @@ function listingRow(t){
   return record && Object.hasOwn(D.listings,t) ? {s:t,...record} : null;
 }
 function watchStock(t){
+  if(D.publicSources && publicTicker(t)) return {s:t,n:D.directory?.[t]?.name||t};
   const e=etfIndex()[t];
   if(e) return {s:t,n:e.n,isEtf:true};
   return BY[t] || listingRow(t) || (Object.hasOwn(D.special||{},t)?{s:t,n:D.special[t].name}:null);
@@ -1545,6 +1547,7 @@ function qMatches(raw){
     const add=(row,etf=false)=>catalog.set(row.s,{row,etf,name:(row.n||'').toUpperCase()});
     for(const [s,r] of Object.entries(D.listings||{})) add({s,...r});
     for(const [s,r] of Object.entries(D.special||{})) add({s,n:r.name});
+    for(const [s,entry] of Object.entries(D.directory||{})) add({s,n:entry.name});
     S.forEach(row=>add(row));
     Object.values(etfIndex()).forEach(row=>add(row,true));
     searchCatalog=[...catalog.values()];
@@ -1576,6 +1579,7 @@ function qDraw(){
       [etf?'ETF':row.ndx?'Nasdaq-100':'',tag].filter(Boolean).join(' · '),'');
   }
   if(m.related.length) h+='<div class="qh">相關 ETF</div>'+m.related.map(etfRow).join('');
+  if(!h && D.publicSources && publicTicker(m.q)) h=qRow('#s/'+m.q,m.q,'以代號開啟圖表','');
   if(!h) h=`<div class="qn">搵唔到「${esc(m.q)}」。請核對公司名或代號。交易所名冊會喺每日收市更新時同步。</div>`;
   else if(m.choose) h+='<div class="qf">未有完全吻合嘅代號。撳結果或者用方向鍵揀，再按 Enter。</div>';
   if([...m.shown.filter(i=>i.etf).map(i=>i.row),...m.related].some(e=>e.k==='L'||e.k==='S'))
@@ -1609,6 +1613,7 @@ const drawn = {};
 function route(){
   const h = decodeURIComponent(location.hash.slice(1)) || 'overview';
   let v = h.startsWith('s/') ? 'stock' : h.startsWith('e/') ? 'etf' : (['overview','close','market','pm','ideas','watch','screener','earnings','news','journal','history','about','playbook'].includes(h)?h:'overview');
+  if(D.publicSources && !['journal','watch','playbook'].includes(v)){ publicRoute(v,h); return }
   if(!READY && v!=='market' && v!=='overview' && v!=='close' && v!=='playbook') v='wait';  // needs the stock rows: stocksReady() calls route() again
   // #s/CLMB@2026-10-29 = opened from the 歷史 page's 10-29 snapshot: the stock page says it shows the latest data
   const sT=v==='stock'?h.slice(2).split('@')[0]:null, sFrom=v==='stock'?h.split('@')[1]||null:null;
@@ -2760,6 +2765,7 @@ function drawWatch(){
   const gone=[...WL.keys()].filter(t=>!watchStock(t));
   wlSummary(all.map(r=>BY[r.id]).filter(Boolean));
   $('wlbody').innerHTML = rows.map(r=>{
+    if(D.publicSources) return publicWatchRow(r,many);
     const special=(D.special||{})[r.id];
     if(special) return `<tr><td>${star(r.id)}${tk({s:r.id})}</td><td colspan="13">${esc(special.label)} · ${esc(r.note||'')}</td></tr>`;
     const s=watchStock(r.id), ch=BY[r.id]?stockChanges(s):[];
@@ -4032,6 +4038,7 @@ function stocksFailed(){ if(READY) return;
   $('wait-msg').innerHTML='<b>股票數據載入唔到。</b>可能係網絡問題，<a href="javascript:location.reload()">重新整理</a>再試。大市頁唔受影響。';
   $('q').disabled=true; $('q').placeholder='股票數據載入唔到，請重新整理' }
 
+if(D.publicSources) setupPublicViews();
 window.addEventListener('hashchange', route);
 route();
 wlReload();
