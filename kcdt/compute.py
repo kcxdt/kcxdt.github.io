@@ -131,7 +131,7 @@ def _same(a, b, rel, tol=0.0):
 
 
 def nasdaq_qend(f):
-    """End of the latest quarter in Nasdaq's history, which carries no dates: Yahoo's latest quarter end when
+    """Fallback for older Nasdaq history without explicit dates: Yahoo's latest quarter end when
     both show the same revenue and EPS, or the quarter before it when Nasdaq has not added the newest one yet."""
     q, revq, epsq = f.get("qend"), f.get("revq") or [], f.get("epsq") or []
     nrev, neps = f.get("nrev") or [], f.get("neps") or []
@@ -177,7 +177,25 @@ def fundamentals_row(f):
     g3e, g3eb = next(((g, b) for g, b in ((yoy3(neps), "g"), (yoy3(epsq), "g"), (yoy3(epsh), "a")) if g is not None),
                      (None, None))
     yq = len(epsq) >= 5 and None not in (epsq[0], epsq[4])  # Yahoo's statement comes with its quarter end date
-    eps = eps_yoy(epsq if yq else neps, epsh, f.get("qend") if yq else nasdaq_qend(f))
+    dates = f.get("nends") or []
+    dated = len(dates) >= 5 and dates[0] and dates[4]
+    if dated and not 350 <= (pd.Timestamp(dates[0])-pd.Timestamp(dates[4])).days <= 380:
+        neps, nrev, dated = [], [], False
+        g3r, g3e, g3eb = yoy3(revq), yoy3(epsq), None
+    end = f.get("qend") if yq else dates[0] if dated else nasdaq_qend(f)
+    eps = eps_yoy(epsq if yq else neps, epsh, end)
+    if eps["eqv"]:
+        eps["epsSource"] = "Yahoo Finance" if yq else "Nasdaq"
+        if not yq and dated:
+            eps["eqd"] = [dates[0][:7], dates[4][:7]]
+    revenue_growth = f.get("sq")
+    if revenue_growth is None:
+        values = revq if len(revq) >= 5 and revq[0] is not None and revq[4] else []
+        if not values and dated and dates[0] == f.get("qend") and len(nrev) >= 5 and nrev[4]:
+            values = nrev
+        if values and values[0] is not None:
+            revenue_growth = (values[0] - values[4]) / abs(values[4])
+            eps["revenueSource"] = "Yahoo Finance" if values is revq else "Nasdaq"
     rising = lambda xs: len(xs) >= 3 and None not in xs[:3] and xs[0] > xs[1] > xs[2]
     efc, rfc = f.get("efc") or [None, None], f.get("rfc") or [None, None]
     pct = lambda x: None if x is None else x * 100
@@ -189,7 +207,7 @@ def fundamentals_row(f):
     return dict(
         mcap=_f((f.get("mcap") or 0) / 1e9, 2) if f.get("mcap") else None,  # US$ billions
         beta=_f(f.get("beta")), inst=_f((f["inst"] * 100) if f.get("inst") is not None else None, 1),
-        sq=_f((f["sq"] * 100) if f.get("sq") is not None else None, 1),
+        sq=_f(pct(revenue_growth), 1),
         ni=_f((f["eq"] * 100) if f.get("eq") is not None else None, 1),  # Yahoo's earningsQuarterlyGrowth is net income
         **eps,
         sa=_f(_growth(reva[0], reva[1]) if len(reva) >= 2 else None, 1),
@@ -293,6 +311,9 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
     directory = security_directory(px["Close"].reindex(days), asof, meta["n"])
     tick = [t for t in meta.index if t not in directory and t in close and close[t].dropna().shape[0] >= 253]
     c, h, l, v = close[tick], high[tick], low[tick], vol[tick]
+    # Paired, unfilled daily returns. A missing session also invalidates the following return.
+    returns = raw[tick].tail(253).pct_change(fill_method=None)
+    benchmark = raw["^GSPC"].tail(253).pct_change(fill_method=None)
     ma50, ma200 = c.rolling(50).mean(), c.rolling(200).mean()
     hi252, lo252 = h.rolling(252).max(), l.rolling(252).min()
     last, prev = c.iloc[-1], c.iloc[-2]
@@ -350,7 +371,18 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
             row.update(pd50=_f((prev[t] / ma50p[t] - 1) * 100, 1), pd200=_f((prev[t] / ma200p[t] - 1) * 100, 1),
                        px50=bool(ma50p[t] > ma200p[t]), pvol=int(v[t].iloc[-2]) if not pd.isna(v[t].iloc[-2]) else 0,
                        prsr=None if pd.isna(rs_prev[t]) else int(rs_prev[t]))
-        row.update(fundamentals_row(fund.get(t)))
+        record = fund.get(t, {})
+        row.update(fundamentals_row(record))
+        if record.get("_lastGood"):
+            row["lastGood"] = record["_lastGood"]
+        if record.get("_nq_ts"):
+            row["nasdaqFetched"] = ny_day(record["_nq_ts"])
+        if row.get("beta") is None:
+            stock = returns[t].dropna()
+            market = benchmark.reindex(stock.index).dropna()
+            if len(market) >= 200 and market.var() > 0 and not row.get("fill"):
+                row["beta"] = _f(stock.cov(market) / market.var(), 2)
+                row["betaDays"] = len(market)
         if not row.get("ind") and p.get("ind"):
             row["ind"] = p["ind"]
         if t == "SNDK" and asof == "2026-11-19" and abs(lc * 8 - 755.16) < .08:

@@ -7,6 +7,7 @@ import pandas as pd
 
 
 SPECIAL = {
+    "OGN": ("2026-12-11", "Organon & Co.", "Sun Pharma 收購完成，普通股已停止交易", "https://www.sec.gov/Archives/edgar/data/1821825/000119312526493929/d269449d8k.htm"),
     "AES": ("2026-12-02", "The AES Corporation", "私有化完成，普通股已停止交易", "https://www.sec.gov/Archives/edgar/data/874761/000114036126046489/ef20086798_8k.htm"),
     "TECH": ("2026-12-02", "Bio-Techne Corporation", "收購完成，普通股已停止交易", "https://www.sec.gov/Archives/edgar/data/842023/000114036126046493/ef20086889_8k.htm"),
     "ITGR": ("2026-11-17", "Integer Holdings", "已被收購，普通股已停止交易", "https://infomemo.theocc.com/infomemos?number=60240"),
@@ -34,9 +35,11 @@ def security_directory(close, asof, names=None):
         history = archive.get(ticker, [])
         if ticker == "RZC" and ticker in close:
             history = [[d.strftime("%Y-%m-%d"), round(float(v), 2)] for d, v in close[ticker].dropna().tail(260).items()]
-        if ticker in {"AES", "TECH"} and ticker in close:
+        if ticker in {"AES", "TECH", "OGN"} and ticker in close:
             prior = close[ticker].loc[close.index.strftime("%Y-%m-%d") < date].dropna().tail(260)
             history = [[d.date().isoformat(), round(float(v), 2)] for d, v in prior.items()]
+        if ticker == "OGN" and not history:
+            history = [["2026-12-10", 13.94]]
         directory[ticker] = dict(date=date, name=name, label=label, url=url, history=history)
     for ticker, name in (names.items() if names is not None else []):
         kind = instrument_type(ticker, name)

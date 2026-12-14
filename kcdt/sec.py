@@ -20,6 +20,8 @@ METRICS = {
 # Consolidated GAAP quarterly rows in the issuer releases, in USD millions
 # except diluted EPS. The event and both period ends are explicit.
 ISSUER_QUARTERS = {
+    ("META", "2026-10-21"): ("2026-09-30", "2025-09-30", (64601, 51242), (3.83, 1.05),
+        "https://www.sec.gov/Archives/edgar/data/1326801/000162828026066773/meta-20260930.htm"),
     ("BBY", "2026-11-24"): ("2026-10-31", "2025-11-01", (10236, 9672), (1.66, 0.66),
         "https://investors.bestbuy.com/News--Events/news/news-details/2026/Best-Buy-Reports-Third-Quarter-Results/default.aspx"),
     ("SJM", "2026-11-24"): ("2026-10-31", "2025-10-31", (2283.2, 2330.1), (2.32, 2.26),
@@ -43,7 +45,7 @@ def issuer_metrics(ticker, report, metrics):
         series = merged.get(key)
         if series and series["end"] >= end:
             # A revised SEC filing takes precedence. Do not mix releases with revised history.
-            if series["end"] != end or series["values"][4] is not None or series["values"][0] != pair[0]*scale:
+            if series.get("currency", "USD") != "USD" or series["end"] != end or series["values"][4] is not None or series["values"][0] != pair[0]*scale:
                 continue
             if series["periods"][4] not in (None, prior_end):
                 continue
@@ -83,7 +85,34 @@ def quarter_series(entries, report, asof, forms=None):
         hit = by_end[matches[0]] if len(matches) == 1 else None
         values.append(hit["val"] if hit else None)
         periods.append(hit["end"] if hit else None)
-    return dict(end=latest.isoformat(), values=values, periods=periods, accession=by_end[latest]["accn"])
+    return dict(end=latest.isoformat(), values=values, periods=periods, accession=by_end[latest]["accn"], derived=bool(by_end[latest].get("derived")))
+
+
+def with_fourth_quarters(entries, asof):
+    """Only subtract cumulative revenue within the same concept, unit and fiscal year."""
+    periods = {}
+    for item in entries:
+        if item.get("form") not in ("10-Q", "10-K") or item.get("filed", "9999") > asof:
+            continue
+        if not item.get("start") or not item.get("end") or not isinstance(item.get("val"), (float, int)):
+            continue
+        days = (date.fromisoformat(item["end"])-date.fromisoformat(item["start"])).days
+        if not (item["form"] == "10-K" and 350 <= days <= 380 or
+                item["form"] == "10-Q" and 260 <= days <= 282):
+            continue
+        group = periods.setdefault(item["start"], {})
+        if item["filed"] > group.get(item["form"], {}).get("filed", ""):
+            group[item["form"]] = item
+    result = list(entries)
+    for pair in periods.values():
+        annual, ytd = pair.get("10-K"), pair.get("10-Q")
+        if not annual or not ytd or annual["filed"] < ytd["filed"] or annual["val"] < ytd["val"]:
+            continue
+        start = date.fromisoformat(ytd["end"]) + timedelta(days=1)
+        if not any(e.get("end") == annual["end"] and e.get("start") == start.isoformat()
+                   and e.get("filed", "9999") <= asof for e in entries):
+            result.append(dict(annual, start=start.isoformat(), val=annual["val"]-ytd["val"], derived=True))
+    return result
 
 
 def extract(payload, report, asof):
@@ -96,11 +125,25 @@ def extract(payload, report, asof):
             ifrs = payload.get("facts", {}).get("ifrs-full", {})
             inputs.append((ifrs.get("Revenue", {}), {"6-K", "6-K/A", "20-F", "20-F/A", "40-F", "40-F/A"}))
         for concept, forms in inputs:
-            series = quarter_series(concept.get("units", {}).get(unit, []), date.fromisoformat(report), asof, forms)
+            units = concept.get("units", {})
+            entries = units.get(unit, [])
+            if metric == "revenue" and not forms:
+                entries = with_fourth_quarters(entries, asof)
+            series = quarter_series(entries, date.fromisoformat(report), asof, forms)
             if series:
                 accession = series.pop("accession")
                 series["url"] = f"https://www.sec.gov/Archives/edgar/data/{int(payload['cik'])}/{accession.replace('-', '')}/{accession}-index.htm"
                 candidates.append(series)
+            if metric == "revenue" and forms:
+                for currency, local in units.items():
+                    if currency == "USD" or len(currency) != 3 or not currency.isalpha():
+                        continue
+                    foreign = quarter_series(local, date.fromisoformat(report), asof, forms)
+                    if foreign and foreign["values"][4] is not None:
+                        accession = foreign.pop("accession")
+                        foreign["currency"] = currency
+                        foreign["url"] = f"https://www.sec.gov/Archives/edgar/data/{int(payload['cik'])}/{accession.replace('-', '')}/{accession}-index.htm"
+                        candidates.append(foreign)
         if candidates:
             result[metric] = max(candidates, key=lambda x: (x["end"], x["values"][4] is not None))
     return result
@@ -130,30 +173,47 @@ def growth(a, b):
 def apply(row, metrics):
     old_end = row.get("qend") or ""
     newest = max((m["end"] for m in metrics.values()), default="")
-    if newest <= old_end:
+    if not newest or newest < old_end:
         return
+    same_period = newest == old_end
     details = {}
+    preserved = {k: row[k] for k in ("eqa", "g3r", "rev3", "g3e", "g3eb", "eps3") if k in row}
     for key in METRICS:
         m = metrics.get(key)
         vals = m["values"] if m and m["end"] == newest else [None] * 7
+        if same_period and (vals[0] is None or vals[4] is None):
+            continue
         comparable = growth(vals[0], vals[4])
         yoy = [growth(vals[i], vals[i+4]) for i in range(3)]
         seq = [growth(vals[i], vals[i+1]) for i in range(3)]
         minimum = min(yoy) if None not in yoy else None
         rising = all(g > 0 for g in seq) if None not in seq else None
         if key == "eps":
+            if row.get("eqv") and same_period and vals[4] is not None and row["eqv"] != [round(vals[0], 2), round(vals[4], 2)]:
+                row["epsDifference"] = row["eqv"]
             row.pop("eqd", None)
+            row["epsSource"] = ("公司公告" if m.get("source") == "issuer" else "SEC") if vals[0] is not None else None
             row.update(eps_yoy(vals, [], newest), eq=comparable, g3e=minimum,
                        g3eb="g" if minimum is not None else None, eps3=rising)
             if vals[4] is not None:
                 row["eqd"] = [newest[:7], m["periods"][4][:7]]
         else:
+            row["revenueSource"] = "全年減首九個月" if m and m.get("derived") else "公司公告" if m and m.get("source") == "issuer" else "SEC"
+            if vals[0] is None:
+                row["revenueSource"] = None
             row.update(sq=comparable, g3r=minimum, rev3=rising)
         if vals[0] is not None:
             details[key] = dict(value=vals[0], url=m["url"], comparable=comparable is not None,
-                                prior=vals[4], source=m.get("source", "SEC"))
+                                prior=vals[4], currency=m.get("currency", "USD"), source=m.get("source", "SEC"))
+    if same_period:
+        for key, value in preserved.items():
+            if row.get(key) is None:
+                row[key] = value
+    if not details:
+        return
     row["secQuarter"] = dict(end=newest, metrics=details)
-    row["ni"] = None  # cached quarterly net income belongs to the old period
+    if not same_period:
+        row["ni"] = None  # cached quarterly net income belongs to the old period
     if len(details) == 2 and all(m["comparable"] for m in details.values()):
         row["qend"] = newest
         row.pop("fst", None)
@@ -172,6 +232,9 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
 
     pending = sorted((r for r in stocks if r.get("fst") and r.get("erep") and r["erep"] <= asof),
                      key=queue_order)
+    verify = sorted((r for r in stocks if not r.get("fst") and r.get("qend") and r.get("erep")
+                     and r["erep"] <= asof and (r.get("ndx") or r.get("sq") is None
+                     or (r.get("eqv") and not r.get("eqd")))), key=queue_order)
     headers = {"User-Agent": os.getenv("SEC_USER_AGENT") or "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
     def get(url):
         time.sleep(0.2)
@@ -182,12 +245,20 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     calls = 0
     unavailable = False
     directory = cache.get("_directory", {})
-    for row in pending:
+    # Reuse complete cached results without repeatedly consuming the daily budget.
+    def priority(row):
+        return (not row.get("ndx"), not row.get("fst"), row["erep"], row["s"])
+
+    for row in sorted(pending + verify, key=lambda r: (queue_order(r)[:2], priority(r))):
         ticker, report = row["s"], row["erep"]
         entry = cache.get(ticker, {})
         if entry.get("report") != report or entry.get("asof", "") > asof:
             entry = {}
-        if not unavailable and calls < max_calls and time.monotonic() < deadline and now - entry.get("checked", 0) >= 43200:
+        cached = entry.get("metrics", {})
+        complete = all(cached.get(k) and cached[k]["values"][4] is not None
+                       and cached[k]["end"] == max(m["end"] for m in cached.values()) for k in METRICS)
+        retry = 7*86400 if complete else 43200
+        if not unavailable and calls < max_calls and time.monotonic() < deadline and now - entry.get("checked", 0) >= retry:
             try:
                 if now-directory.get("checked", 0) >= 7*86400:
                     listing = get("https://www.sec.gov/files/company_tickers.json")
@@ -223,7 +294,11 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
         if ticker == "BOH" and report == "2026-10-26" and "eps" not in metrics:
             metrics["eps"] = dict(end="2026-09-30", values=[1.49, 1.47, None, None, 1.20, None, None],
                                   periods=["2026-09-30", "2026-06-30", None, None, "2025-09-30", None, None], url=BOH_RELEASE)
-        apply(row, issuer_metrics(ticker, report, metrics))
+        metrics = issuer_metrics(ticker, report, metrics)
+        if row.get("fst") or any(m["end"] == row.get("qend") for m in metrics.values()):
+            if not row.get("fst"):
+                metrics = {k: m for k, m in metrics.items() if m["end"] == row["qend"]}
+            apply(row, metrics)
         if not row.get("fst"):
             row.pop("secReason", None)
         if row.get("fst"):
