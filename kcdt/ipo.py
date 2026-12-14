@@ -72,6 +72,7 @@ def load_listings(cache, today):
         if old.get(file):
             for s in state[file].keys() - old[file].keys():
                 recent[s] = today.isoformat()
+    offers = {s: v for s, v in old.get("offers", {}).items() if s in recent and s in names and v["name"] == names[s]}
     upcoming = dict(old.get("upcoming", {}))
     for month in sorted({today.replace(day=1), (today.replace(day=1) - timedelta(days=1)).replace(day=1),
                          (today.replace(day=28) + timedelta(days=4)).replace(day=1)}):
@@ -83,6 +84,12 @@ def load_listings(cache, today):
                 s = symbol(row.get("proposedTickerSymbol"))
                 if s in names:
                     recent.setdefault(s, month.isoformat())
+                    priced = pd.to_datetime(row.get("pricedDate"), errors="coerce")
+                    amount = str(row.get("proposedSharePrice", "")).strip().lstrip("$")
+                    if (row.get("dealStatus") == "Priced" and pd.notna(priced)
+                            and priced.date() <= today and re.fullmatch(r"\d+(?:\.\d+)?", amount)
+                            and float(amount) > 0 and not OTHER.search(row.get("companyName") or "")):
+                        offers[s] = dict(price=float(amount), date=priced.date().isoformat(), name=names[s])
             if "upcoming" in data:
                 prefix = month.strftime("%Y-%m")
                 upcoming = {s: v for s, v in upcoming.items() if not v[1].startswith(prefix)}
@@ -97,13 +104,15 @@ def load_listings(cache, today):
             print(f"IPO calendar {month}: {exc}")
     upcoming = {s: v for s, v in upcoming.items() if v[1] >= today.isoformat()}
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(dict(state, recent=recent, upcoming=upcoming)), encoding="utf8")
+    temp.write_text(json.dumps(dict(state, recent=recent, upcoming=upcoming, offers=offers)), encoding="utf8")
     temp.replace(path)
-    return (names, recent, upcoming), etfs
+    return (names, recent, upcoming, offers), etfs
 
 
 def searchable(px, stocks, special, sources):
-    names, recent, upcoming = sources
+    names, recent, upcoming, *other = sources
+    offers = other[0] if other else {}
+    extra_data = {k: px.get(k, pd.DataFrame()) for k in ("High", "Low", "Volume")}
     close = px["Close"]
     sessions = close["^GSPC"].dropna().index
     ranked = {row["s"] for row in stocks} | set(special)
@@ -111,8 +120,11 @@ def searchable(px, stocks, special, sources):
     extra = sorted((names.keys() & recent.keys()) - set(close.columns) - ranked)
     for start in range(0, len(extra), 60):
         try:
-            quotes = _download(extra[start:start + 60], "2y", threads=True)["Close"]
-            close = close.join(quotes, how="left")
+            quotes = _download(extra[start:start + 60], "2y", threads=True)
+            close = close.join(quotes["Close"], how="left")
+            for field, frame in extra_data.items():
+                if field in quotes:
+                    extra_data[field] = pd.concat([frame, quotes[field].drop(columns=frame.columns, errors="ignore")], axis=1)
         except Exception as exc:
             print(f"IPO quotes unavailable: {exc}")
     for s in names.keys() - ranked:
@@ -120,6 +132,8 @@ def searchable(px, stocks, special, sources):
         confirmed = CONFIRMED.get(s)
         if confirmed and confirmed[0] in names[s]:
             record.update(listed=confirmed[1], source=confirmed[2])
+        if s in offers:
+            record.update(offer=offers[s]["price"], priced=offers[s]["date"])
         if s in close:
             series = close[s].reindex(sessions)
             if record.get("listed"):
@@ -129,11 +143,28 @@ def searchable(px, stocks, special, sources):
                 record.update(c=round(float(valid.iloc[-1]), 2), day=valid.index[-1].date().isoformat())
                 if len(valid) < 253 and valid.index[0] > sessions[0]:
                     record["first"] = valid.index[0].date().isoformat()
+                    if valid.iloc[0] > 0:
+                        record["sinceFirst"] = round(float((valid.iloc[-1] / valid.iloc[0] - 1) * 100), 2)
+                    for field, frame in extra_data.items():
+                        if s not in frame:
+                            continue
+                        part = frame[s].reindex(series.loc[valid.index[0]:].index)
+                        if field == "Volume":
+                            for length in (5, 10, 20):
+                                window = part.tail(length)
+                                if len(window) == length and window.notna().all():
+                                    record[f"vol{length}"] = round(float(window.mean()))
+                        elif part.notna().all():
+                            record[field.lower()] = round(float(part.max() if field == "High" else part.min()), 2)
+                            if field == "High" and len(part) > 20 and series.iloc[-1] > 0:
+                                record["breakout"] = bool(series.iloc[-1] > part.iloc[-21:-1].max())
                 if len(series) >= 2 and pd.notna(series.iloc[-1]) and series.iloc[-2] > 0:
                     record["chg"] = round(float((series.iloc[-1] / series.iloc[-2] - 1) * 100), 2)
                 mean = series.tail(50)
                 if len(mean) == 50 and mean.notna().all():
                     record["ma50"] = round(float(mean.mean()), 2)
                     record["d50"] = round(float((mean.iloc[-1] / mean.mean() - 1) * 100), 2)
+        if s in result and not (record.get("day") or record.get("listed") or record.get("priced")):
+            continue
         result[s] = record
     return result

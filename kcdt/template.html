@@ -687,16 +687,16 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
 #coverage-top{margin-bottom:12px}
 @media(max-width:640px){
   .card-mode{display:block;margin:0 0 10px}
-  .cards table,.cards tbody,.cards tr{display:block;width:100%;min-width:0!important}
-  .cards thead{display:none}
-  .cards tr+tr{border-top:4px solid var(--line)}
-  .cards tbody td:not([hidden]){position:static;display:block;text-align:right;min-width:0!important;max-width:100%!important;white-space:normal!important;overflow-wrap:anywhere;padding:8px 10px;box-shadow:none}
-  .cards td[data-label]::before{content:attr(data-label);float:left;font-size:12px;color:var(--muted);margin-right:10px}
-  .cards td::after{content:'';display:block;clear:both}
-  .cards td input,.cards td select{max-width:65%}
-  .cards td.frz{text-align:left!important;background:var(--soft)}
-  .cards td.frz::before{display:none}
-  .cards .tablewrap{min-width:0}
+  .phone-rows table,.phone-rows tbody,.phone-rows tr{display:block;width:100%;min-width:0!important}
+  .phone-rows thead{display:none}
+  .phone-rows tr+tr{border-top:4px solid var(--line)}
+  .phone-rows tbody td:not([hidden]){position:static;display:block;text-align:right;min-width:0!important;max-width:100%!important;white-space:normal!important;overflow-wrap:anywhere;padding:8px 10px;box-shadow:none}
+  .phone-rows td[data-label]::before{content:attr(data-label);float:left;font-size:12px;color:var(--muted);margin-right:10px}
+  .phone-rows td::after{content:'';display:block;clear:both}
+  .phone-rows td input,.phone-rows td select{max-width:65%}
+  .phone-rows td.frz{text-align:left!important;background:var(--soft)}
+  .phone-rows td.frz::before{display:none}
+  .phone-rows .tablewrap{min-width:0}
 }
 </style>
 
@@ -724,12 +724,14 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
     <a class="side-brand" href="#overview"><span class="kmark" aria-hidden="true">k<i>c</i></span><span class="kword">KCDT<small>美股趨勢溫度計</small></span></a>
     <span class="navlab">睇市</span>
     <a href="#overview" data-v="overview" data-g="look"><span><em>今日</em>總覽</span></a>
+    <a href="#nq" data-v="nq" data-g="look" class="mx"><span>NQ 概覽</span></a>
     <a href="#market" data-v="market" data-g="look"><span>大市<em>及指標</em></span></a>
     <a href="#pm" data-v="pm" data-g="look"><span>盤前需知</span></a>
     <a href="#news" data-v="news" data-g="look" class="mx"><span>經濟及新聞</span></a>
     <a href="#earnings" data-v="earnings" data-g="look" class="mx"><span>業績日曆</span></a>
     <span class="navlab">揀股</span>
     <a href="#ideas" data-v="ideas" data-g="pick" class="mx"><span>機會<em>及訊號</em></span></a>
+    <a href="#ipo" data-v="ipo" data-g="pick" class="mx"><span>IPO 同新報價</span></a>
     <a href="#screener" data-v="screener" data-g="pick"><span>選股器</span></a>
     <a href="#watch" data-v="watch" data-g="pick"><span>自選<em>清單</em></span><span class="wcount num" id="side-wl">0</span></a>
     <span class="navlab">覆盤</span>
@@ -757,6 +759,24 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
   <main class="view" id="v-close" hidden></main>
 
   <!-- ===== 大市 ===== -->
+  <main class="view" id="v-nq" hidden>
+    <section><div class="sechead"><h2>NQ 交易日概覽</h2><a href="#pm">盤前報告 →</a></div>
+      <div id="nq-levels"></div><p class="note">美東時間 · 隔夜由前一晚 18:00 至 09:30，盤前由 04:00 至 09:30。前交易日按美股正常交易時段，尾段價係最後一支 5 分鐘線收價，唔係結算價。VWAP 由 18:00 起按每支高、低、收均價及成交量估算。欠線會列出數目，未開始或未夠一支線就等下一次更新。連續期貨轉倉時可能有價差。</p>
+      <div id="nq-macro"></div><button type="button" class="tog" id="nq-retry" hidden>重試盤前資料</button>
+    </section>
+    <section><div class="sechead"><h2>重要事件 · 香港時間</h2><span id="nq-time" class="muted small"></span></div>
+      <div class="panel tablewrap"><table><thead><tr><th>時間</th><th>事件</th><th>前值</th><th>預期</th><th>實際</th></tr></thead><tbody id="nq-events"></tbody></table></div>
+      <div id="nq-event-src"></div></section>
+    <section><h2>焦點科技股</h2><div class="panel tablewrap"><table><thead><tr><th>代號</th><th>收市</th><th>單日</th><th>延長時段</th><th>業績（美東）</th></tr></thead><tbody id="nq-stocks"></tbody></table></div><div id="nq-stock-src"></div></section>
+  </main>
+  <main class="view" id="v-ipo" hidden>
+    <section><div class="sechead"><h2>IPO 同新報價</h2><span class="muted" id="ipo-total"></span></div>
+      <div class="cfbar"><label>日期 <select id="ipo-days"><option value="7">近 7 日</option><option value="30" selected>近 30 日</option><option value="90">近 90 日</option><option value="180">近 180 日</option><option value="0">即將定價</option></select></label>
+      <label><input type="checkbox" id="ipo-break"> 收市突破之前 20 日高位</label></div>
+      <p class="note">只列股票池外有日期紀錄嘅證券。首個報價可能係轉代號或恢復交易，未確認上市嘅會分開標示。發行價按 Nasdaq 已定價資料，升跌以首個有報價交易日嘅經調整收市價作比較。日期按美東，價格為美元。</p>
+      <div class="panel tablewrap"><table><thead><tr><th>代號</th><th>公司</th><th>日期</th><th>發行價</th><th>最近收市</th><th>較首個收市</th><th>期間高 / 低</th><th>均量 5 / 10 / 20 日</th><th>20 日突破</th></tr></thead><tbody id="ipo-body"></tbody></table></div>
+      <div id="ipo-source"></div></section>
+  </main>
   <main class="view" id="v-market" hidden>
     <section class="ovhead" aria-labelledby="h-ov">
       <h2 id="h-ov">大市概覽</h2>
@@ -1654,7 +1674,7 @@ $('q').onkeydown = e => {
 const drawn = {};
 function route(){
   const h = decodeURIComponent(location.hash.slice(1)) || 'overview';
-  let v = h.startsWith('s/') ? 'stock' : h.startsWith('e/') ? 'etf' : (['overview','close','market','pm','ideas','watch','screener','earnings','news','journal','history','about','playbook'].includes(h)?h:'overview');
+  let v = h.startsWith('s/') ? 'stock' : h.startsWith('e/') ? 'etf' : (['overview','close','market','nq','ipo','pm','ideas','watch','screener','earnings','news','journal','history','about','playbook'].includes(h)?h:'overview');
   if(!READY && v!=='market' && v!=='overview' && v!=='close' && v!=='playbook') v='wait';  // needs the stock rows: stocksReady() calls route() again
   // #s/CLMB@2026-10-29 = opened from the 歷史 page's 10-29 snapshot: the stock page says it shows the latest data
   const sT=v==='stock'?h.slice(2).split('@')[0]:null, sFrom=v==='stock'?h.split('@')[1]||null:null;
@@ -1701,6 +1721,7 @@ function route(){
   if($('cmpbar')) $('cmpbar').hidden = v!=='screener' || !CMP.size;
   const nav=document.querySelector('nav.tabs'), cur=nav.querySelector('a[aria-current="page"]');
   if(cur && nav.scrollWidth>nav.clientWidth){const a=cur.getBoundingClientRect(), n=nav.getBoundingClientRect(); nav.scrollLeft+=a.left-n.left-(n.width-a.width)/2}
+  if(v==='nq' && drawn.nq){drawEvents();nqLevels()}
   if(!drawn[v] && DRAW[v]){ DRAW[v](); drawn[v]=true }
   else if(v==='journal' && window.JPLAN) jPlanFill();
   window.scrollTo(0,0);
@@ -2486,6 +2507,14 @@ function csvDownload(name, lines){
 }
 // Rows shown: 20 on a phone, 50 on a computer; 「顯示更多」 adds the same again (up to 200). Any other redraw starts over.
 let SCR_LIM=0, SCR_KEEP=false;
+function thresholdGap(key,s){
+  const limits={cap:['mcap',0.3,' 十億美元'],sq:['sq',5,' 個百分點'],sa:['sa',0,' 個百分點'],
+    inst:['inst',10,' 個百分點'],p50:['d50',0,' 個百分點'],beta:['beta',1,''],vol:['vol',50000,' 股'],px:['c',20,' 美元']};
+  if(!Object.hasOwn(limits,key))return '';
+  const [field,limit,unit]=limits[key], gap=limit-s[field];
+  if(!Number.isFinite(s[field]))return '';
+  return gap===0?'（等於門檻）':`（距門檻 ${f(gap,field==='vol'?0:field==='mcap'?3:2)}${unit}）`;
+}
 function kcHistory(t){
   const x=D.kcHistory?.[t];
   if(!x) return '';
@@ -2509,7 +2538,7 @@ function renderStocks(){
   const step=innerWidth<760?20:50; if(!SCR_KEEP) SCR_LIM=step; SCR_KEEP=false; const lim=Math.min(SCR_LIM,200);
   const chipOn=[...FA,...FB].filter(x=>on.has(x[0])), cfOn=Object.entries(CFS).filter(([k,v])=>cfTest(k,v));
   // [label, test -> true / false / null (can't tell)]
-  const tests=chipOn.map(x=>[plain(x[1]),triChip(x[0],x[2])]).concat(cfOn.map(([k,v])=>{const x=CFK[k], t=cfTest(k,v); return [x[2].replace(/（[A-Za-z]+）/,''), s=>{const r=t(s); return r==null?null:!!r}]}));
+  const tests=chipOn.map(x=>[plain(x[1]),triChip(x[0],x[2]),x[0]]).concat(cfOn.map(([k,v])=>{const x=CFK[k], t=cfTest(k,v); return [x[2].replace(/（[A-Za-z]+）/,''), s=>{const r=t(s); return r==null?null:!!r}]}));
   if($('fresh')) $('fresh').value=FRESH;
   scrSummary(chipOn, cfOn);
   const G={ok:[],na:[],no:[]}; RES_WHY={};
@@ -2520,7 +2549,11 @@ function renderStocks(){
     (horizon===0 || (horizon<0?eNext(s)&&s.econf:!eNext(s)||s.edate>cutoff)));
   const passed={};
   universe.forEach(s=>{ const na=[], no=[];
-    tests.forEach(([lab,t])=>{const r=t(s); if(r===null) na.push(lab); else if(!r) no.push(lab)});
+    tests.forEach(([lab,t,k])=>{
+      const r=t(s);
+      if(r===null)na.push(lab);
+      else if(!r) no.push(lab+thresholdGap(k,s));
+    });
     passed[s.s]=tests.length-na.length-no.length;
     const g=no.length?'no':na.length?'na':'ok'; G[g].push(s);
     if(g!=='ok') RES_WHY[s.s]=g==='na'?`缺資料，判斷唔到：${na.join('、')}`:`唔符合：${no.slice(0,3).join('、')}${no.length>3?` 等 ${no.length} 項`:''}${na.length?`（另外 ${na.length} 項缺資料）`:''}` });
@@ -2532,10 +2565,10 @@ function renderStocks(){
   const rows=G[RES].sort((a,b)=>{const A=a[sortK],B=b[sortK];if(A==null)return 1;if(B==null)return -1;return (typeof A==='string'?A.localeCompare(B):(A-B))*sortDir});
   SCR_ROWS=rows;
   $('resbar').innerHTML=groups.map(([k,n])=>`<button class="tog res-${k}" type="button" data-res="${k}" aria-pressed="${k===RES}">${n} <b class="num">${nfmt(G[k].length)}</b></button>`).join('')
-    +`<span class="muted small">${RES==='pending'?'列出全部待補股票，按條件分組可查看原因。':RES==='ok'?'':RES==='na'?'冇一項唔符合，但有啲條件因為缺數據判斷唔到（每隻下面寫咗缺邊樣），唔可以當係符合。':'最少一項條件唔符合（每隻下面寫咗邊幾項）。'}</span>`;
+    +`<span class="muted small">${RES==='near'?'屬於「不符合」當中只差一項、其餘全部符合嘅股票。':RES==='pending'?'列出篩選範圍內全部待補股票，按條件分組可查看原因。':RES==='ok'?'':RES==='na'?'冇一項唔符合，但有啲條件因為缺數據判斷唔到（每隻下面寫咗缺邊樣），唔可以當係符合。':'最少一項條件唔符合（每隻下面寫咗邊幾項）。'}</span>`;
   $('resbar').querySelectorAll('[data-res]').forEach(b=>b.onclick=()=>{RES=b.dataset.res; renderStocks()});
-  { const n=chipOn.length+cfOn.length, isKC=!cfOn.length&&chipOn.length===FA.length&&FA.every(x=>on.has(x[0])), pp=$('pre')&&PRE.find(x=>x.id===$('pre').value), pn=pp&&JSON.stringify([...pp.on].sort())===JSON.stringify([...on].sort())&&JSON.stringify(pp.cf||{})===JSON.stringify(CFS)?pp.id:'';
-    const nm=!n?'冇條件（全部股票）':isKC?'KC 預設':pn?`我的預設「${esc(pn)}」`:'自訂條件';
+  { const n=chipOn.length+cfOn.length, isKC=!cfOn.length&&chipOn.length===FA.length&&FA.every(x=>on.has(x[0])), pp=$('pre')&&PRE.find(x=>x.id===$('pre').value), pn=pp&&JSON.stringify([...pp.on].sort())===JSON.stringify([...on].sort())&&JSON.stringify(pp.cf||{})===JSON.stringify(CFS)&&(pp.event||'0')===$('scr-event').value&&!!pp.proof===proof&&(pp.fresh||'all')===FRESH?pp.id:'';
+    const nm=!n?(universe.length===S.length?'冇條件（全部股票）':'只限指定範圍'):isKC?'KC 預設':pn?`我的預設「${esc(pn)}」`:'自訂條件';
     $('scr-mini-n').innerHTML=`目前使用：<b>${nm}</b>${n?` · ${n} 項條件`:''} <span class="muted small">（股票池共 ${nfmt(S.length)} 隻）</span>`;
     const labs=tests.map(t=>t[0]);
     $('scr-conds').textContent=n?`條件：${labs.slice(0,6).join('、')}${labs.length>6?` 等 ${labs.length} 項`:''}。撳「修改條件」逐項開關。`:'而家冇篩選任何條件。';
@@ -2706,11 +2739,16 @@ function preMsg(t){$('pre-msg').textContent=t; clearTimeout(preMsg.t); preMsg.t=
 function initPre(){
   drawPre('');
   $('pre').onchange=()=>{const n=$('pre').value, p=PRE.find(x=>x.id===n); $('pre-del').hidden=!p; if(!p)return;
+    resetUniverse();
+    FRESH=['fresh','stale'].includes(p.fresh)?p.fresh:'all';
+    $('scr-event').value=['-1','3','7'].includes(p.event)?p.event:'0';
+    $('scr-proof').checked=!!p.proof;
+    RES=FRESH==='stale'?'pending':'ok';
     on.clear(); p.on.forEach(k=>on.add(k)); CFS={...p.cf}; G3X=p.g3x||50; $('g3x').value=String(G3X); $('pre-name').value=n;
     drawCF(); drawChips(); renderStocks()};
   $('pre-save').onclick=async()=>{const n=$('pre-name').value.trim(); if(!n){$('pre-name').focus();preMsg('先改個名');return}
     if(!PRE.some(x=>x.id===n) && PRE.length>=PRE_MAX){preMsg(`最多儲 ${PRE_MAX} 個預設，請先刪走啲唔用嘅`);return}
-    try{await DB.put('presets',{id:n,on:[...on],cf:{...CFS},g3x:G3X,upd:Date.now()})}catch(e){preMsg('儲唔到，遲啲再試');return}
+    try{await DB.put('presets',{id:n,on:[...on],cf:{...CFS},g3x:G3X,fresh:FRESH,event:$('scr-event').value,proof:$('scr-proof').checked,upd:Date.now()})}catch(e){preMsg('儲唔到，遲啲再試');return}
     await drawPre(n); preMsg(DB===LocalDB?'已儲存（暫時儲喺呢部機）':'已儲存到你個帳戶')};
   $('pre-del').onclick=async()=>{const n=$('pre').value; try{ await DB.del('presets',n) }catch(e){ preMsg('刪唔到，遲啲再試'); return } $('pre-name').value=''; await drawPre(''); preMsg('已刪除')};
   $('cf-clear').onclick=()=>{CFS={}; drawCF(); renderStocks()};
@@ -2735,7 +2773,7 @@ DRAW.screener = () => {
   if(!DRAW.screener.done) rankIndustries();
   $('scr-event').onchange=$('scr-proof').onchange=()=>{RES=FRESH==='stale'?'pending':'ok';renderStocks()};
   $('g3x').onchange=()=>{G3X=+$('g3x').value;on.add('g3');drawChips();renderStocks()};
-  $('f-reset').onclick=()=>{on.clear();FA.forEach(x=>on.add(x[0]));drawChips();renderStocks()};
+  $('f-reset').onclick=()=>{resetUniverse();CFS={};drawCF();on.clear();FA.forEach(x=>on.add(x[0]));drawChips();renderStocks()};
   $('all-clear').onclick=()=>{resetUniverse();on.clear();CFS={};drawCF();drawChips();renderStocks()};
   $('scr-all').onclick=()=>{ resetUniverse(); if(on.size||Object.keys(CFS).length){on.clear();CFS={}} else FA.forEach(x=>on.add(x[0]));
     if($('pre')) $('pre').value=''; RES='ok'; drawCF();drawChips();renderStocks()};
@@ -4145,9 +4183,10 @@ async function checkVersion(manual=false){
       return;
     }
     const fields=['econ_t','news_t'];
-    if(fields.some(k=>rev[k] && rev[k]>(D[k]||''))){
+    if(fields.some(k=>rev[k] && rev[k]>(D[k]||'')) || rev.nq_t>(D.nq?.at||'')){
       const feed=await reportJSON('updates.json');
       if(feed.built!==D.built) return;
+      if(feed.nq?.at>(D.nq?.at||''))D.nq=feed.nq;
       for(const name of ['econ','news']){
         const key=name+'_t';
         if(feed[key]>(D[key]||'') && feed[name]?.length){
@@ -4164,7 +4203,8 @@ async function checkVersion(manual=false){
         if(drawn[view]) DRAW[view]();
       }
       if(drawn.news) drawNews();
-      message.textContent='已載入最新經濟數據及新聞';
+      if(drawn.nq){nqLevels();drawEvents()}
+      message.textContent='已載入最新資料';
     }else if(manual) message.textContent='已核對網站最新版本';
     if(drawn.news) drawEcon();
   }catch{
@@ -4233,17 +4273,83 @@ for(const [heading,keys,date] of [
   const group=h.closest('.sechead,.row')||h.closest('h2')||h;
   group.insertAdjacentHTML('afterend',sourceLine(keys,date));
 }
+function paintIPO(){
+  const days=+$('ipo-days').value, limit=Date.parse(D.asof)-(days-1)*864e5;
+  const date=r=>r.listed||r.first||r.priced||'';
+  const list=Object.entries(D.listings||{}).map(([s,r])=>({...r,s})).filter(r=>
+    days? !r.expected && Date.parse(date(r))>=limit && date(r)<=D.asof &&
+      (!$('ipo-break').checked || r.breakout && r.day===D.asof):
+      r.expected && r.expected>=ymd(nyNow()));
+  list.sort((a,b)=>days?date(b).localeCompare(date(a)):a.expected.localeCompare(b.expected));
+  $('ipo-break').disabled=!days;
+  $('ipo-total').textContent=list.length+' 隻';
+  $('ipo-body').innerHTML=list.map(r=>`<tr><td class="frz">${star(r.s)}${tk(r)}</td><td>${esc(r.n)}</td>
+    <td>${esc(r.expected||date(r))}<br><small>${r.expected?'預計定價':r.listed?'已核實上市':r.first?'首個報價':'已定價'}</small></td>
+    <td>${f(r.offer)}</td><td>${f(r.c)}<br><small>${esc(r.day||'')}${r.day && r.day!==D.asof?' 舊價':''}</small></td>
+    <td class="${cls(r.sinceFirst)}">${r.sinceFirst!=null?sgn(r.sinceFirst,2)+'%':'—'}</td>
+    <td>${f(r.high)} / ${f(r.low)}</td><td>${[5,10,20].map(d=>f(r['vol'+d],0)).join(' / ')}</td>
+    <td>${r.day!==D.asof||r.breakout==null?'—':r.breakout?'突破':'未突破'}</td></tr>`).join('')||'<tr><td colspan="9">暫時未有符合條件嘅記錄。可以擴闊日期或者取消突破篩選。</td></tr>';
+}
+DRAW.ipo=()=>{
+  $('ipo-source').innerHTML=sourceLine(['nasdaq','yahoo'],closeStamp);
+  $('ipo-days').onchange=$('ipo-break').onchange=paintIPO;
+  paintIPO();
+};
+
+function drawEvents(){
+  const now=Date.now(), key=econRows().filter(e=>e.key&&e.t&&!e.hol).sort((a,b)=>a.t-b.t);
+  const next=key.filter(e=>e.t>now).slice(0,5), past=key.filter(e=>e.t<=now&&e.t>now-864e5).slice(-4);
+  const delay=next.length?Math.ceil((next[0].t-now)/60000):0;
+  $('nq-time').textContent=delay?'距離下一項 '+Math.floor(delay/60)+' 小時 '+(delay%60)+' 分鐘':'暫未有下一項時間';
+  $('nq-events').innerHTML=[...past,...next].map(e=>`<tr><td>${hkFmt(e.u)}</td><td>${esc(econName(e))}</td>
+    <td>${esc(e.p??'—')}</td><td>${esc(e.c??'—')}</td><td>${e.state==='done'?esc(e.a):e.state==='late'?'待更新':e.t>now?'未到時間':'—'}</td></tr>`).join('')||'<tr><td colspan="5">日曆範圍內暫無重要事件</td></tr>';
+  $('nq-event-src').innerHTML=sourceLine(['nasdaq','forex'],fetchedStamp(D.econ_t));
+}
+function nqLevels(){
+  const n=D.nq;
+  const range=key=>n[key]?f(n[key].high)+' / '+f(n[key].low):n.gaps?.[key]?'欠 '+n.gaps[key]+' 支線':'未有完整線';
+  $('nq-levels').innerHTML=n?`<p>美東交易日 ${esc(n.day)} · 截至香港 ${hkFmt(n.at)} ${Date.now()-Date.parse(n.at)>3600000?'· 舊快照':''}</p>
+    <div class="stats">${[stat('NQ=F · 延遲快照',f(n.last)),stat('隔夜高 / 低',range('overnight')),
+      stat('盤前高 / 低',range('pre')),stat('全段 VWAP',n.gaps?.today?'欠 '+n.gaps.today+' 支線':f(n.today?.vwap)),
+      stat('前交易日高 / 低',range('prior')),stat(esc(n.previous)+' 尾段價',f(n.prior?.last))].join('')}</div>`:
+    '<p>未有可用 NQ 5 分鐘報價。經濟事件同權重股仍可查看。</p>';
+  $('nq-levels').innerHTML+=sourceLine(['yahoo'],'延遲最少 15 分鐘 · 隨網站更新，非即時');
+}
+function nqStocks(b){
+  const heavy=['NVDA','MSFT','AAPL','AMZN','GOOGL','META','AVGO','TSLA','AMD'];
+  $('nq-macro').innerHTML=`<div class="stats">${stat('N100 企 50 日線上 · '+D.asof,f(ndx50(),1)+'%')+['VIX','VXN','DXY','US2Y','US10Y'].map(k=>{
+    const x=b?.mkt?.find(row=>row.k===k);
+    return stat(k+' '+esc(x?.d||''),x?.v!=null?f(x.v)+(k.startsWith('US')?'%':''):'—');
+  }).join('')}</div>`+sourceLine(['yahoo','treasury','fred'],b?'盤前報告 '+b.d+' · 香港 '+hkFmt(b.t):'未能讀取盤前報告，暫時只列收市資料');
+  $('nq-stocks').innerHTML=heavy.map(t=>{
+    const s=BY[t], m=b?.movers?.[t];
+    return `<tr><td>${s?tk(s):t}</td><td>${s&&!s.fill?f(s.c):'—'}</td>
+      <td>${s&&!s.fill&&s.chg!=null?sgn(s.chg,2)+'%':'—'}</td><td>${m?`${m.when==='pre'?'盤前':'盤後'} ${sgn(m.pct,2)}% · ${hkFmt(m.t)}`:'—'}</td>
+      <td>${s?edtxt(s):'—'}</td></tr>`;
+  }).join('');
+  $('nq-stock-src').innerHTML=sourceLine(['yahoo','nasdaq'],closeStamp+' · 延長交易時段變動取自盤前報告，時間為香港時間');
+}
+DRAW.nq=async()=>{
+  nqLevels(); drawEvents(); nqStocks(null);
+  try{
+    const dates=await reportJSON('pm/index.json');
+    if(dates.length)nqStocks(await reportJSON('pm/'+dates.at(-1)+'.json'));
+  }catch{ $('nq-retry').hidden=false; }
+};
+$('nq-retry').onclick=()=>{$('nq-retry').hidden=true;DRAW.nq()};
+setInterval(()=>{if(!$('v-nq').hidden)drawEvents()},30000);
+
 // Keep the original sortable tables available on narrow screens.
 function mobileCards(root){
   const toggle=document.createElement('button');
   toggle.className='tog card-mode'; toggle.type='button';
   function change(cards){
-    root.classList.toggle('cards',cards);
+    root.classList.toggle('phone-rows',cards);
     toggle.textContent=cards?'切換表格及排序':'切換卡片';
     if(cards) label();
   }
   function label(){
-    if(!root.classList.contains('cards')||!matchMedia('(max-width:640px)').matches) return;
+    if(!root.classList.contains('phone-rows')||!matchMedia('(max-width:640px)').matches) return;
     for(const table of root.querySelectorAll('table')){
       const head=table.tHead?.rows[0]; if(!head)continue;
       const labels=Array.from(head.cells,c=>c.textContent.trim().replace(/[↕▲▼]/g,''));
@@ -4254,12 +4360,12 @@ function mobileCards(root){
     }
   }
   root.prepend(toggle);
-  toggle.onclick=()=>change(!root.classList.contains('cards'));
+  toggle.onclick=()=>change(!root.classList.contains('phone-rows'));
   new MutationObserver(label).observe(root,{childList:true,subtree:true});
   matchMedia('(max-width:640px)').addEventListener('change',label);
   change(true);
 }
-for(const v of ['watch','earnings','about'])mobileCards($('v-'+v));
+for(const v of ['watch','earnings','about','nq','ipo'])mobileCards($('v-'+v));
 mobileCards($('jbody').closest('section'));
 mobileCards($('js-sec'));
 window.addEventListener('hashchange', route);

@@ -83,7 +83,8 @@ def write_page(data):
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
     version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "pm_t")}
-    feed = {**version, "econ": data.get("econ"), "news": data.get("news")}
+    version["nq_t"] = (data.get("nq") or {}).get("at")
+    feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news")}
     (OUT / "updates.json").write_text(json.dumps(feed, ensure_ascii=False), encoding="utf-8")
     (OUT / "version.json").write_text(json.dumps(version), encoding="utf-8")
 
@@ -363,6 +364,8 @@ def main():
     data["earlyCloses"] = sorted(EARLY_CLOSES)
     OUT.mkdir(exist_ok=True)
     data["pm_t"], data["pm_d"] = keep_history(data, hist)
+    from .nq import update as update_nq
+    update_nq(data)
     data["checks"] = run_checks(data)
     for c in data["checks"]:
         print("check:", "ok" if c["lv"] == 0 else "LOOK" if c["lv"] == 1 else "PROBLEM", c["t"])
