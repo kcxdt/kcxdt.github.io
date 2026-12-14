@@ -23,7 +23,7 @@ from .mkt import NY, adjacent_session, is_trading_day
 
 IDX = [("NDX", "^NDX", "Nasdaq-100 指數"), ("SPX", "^GSPC", "標普 500 指數")]
 ETF = [("QQQ", "Nasdaq-100 ETF"), ("SPY", "標普 500 ETF")]
-MKT = [("VIX", "^VIX", "VIX 恐慌指數"), ("DXY", "DX-Y.NYB", "美元指數"), ("CL", "CL=F", "紐約原油期貨"), ("GC", "GC=F", "黃金期貨")]
+MKT = [("VXN", "^VXN", "Nasdaq-100 波幅指數"), ("VIX", "^VIX", "VIX 恐慌指數"), ("DXY", "DX-Y.NYB", "美元指數"), ("CL", "CL=F", "紐約原油期貨"), ("GC", "GC=F", "黃金期貨")]
 WORLD = [("N225", "^N225", "日經 225"), ("HSI", "^HSI", "恒生指數"), ("DAX", "^GDAXI", "德國 DAX")]
 QUOTE = "https://finance.yahoo.com/quote/"
 TREASURY = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
@@ -40,7 +40,7 @@ def _iso(ts):
 
 # When each daily bar is final: (time zone, minutes after midnight). A bar dated today before then is still trading,
 # so the page calls it 最新（日內）, not 收市 (futures, VIX and the dollar index trade before the New York open).
-CLOSE = {"^NDX": (NY, 960), "^GSPC": (NY, 960), "^VIX": (NY, 975), "DX-Y.NYB": (NY, 1020), "CL=F": (NY, 1020),
+CLOSE = {"^NDX": (NY, 960), "^GSPC": (NY, 960), "^VIX": (NY, 975), "^VXN": (NY, 975), "DX-Y.NYB": (NY, 1020), "CL=F": (NY, 1020),
          "GC=F": (NY, 1020), "^N225": ("Asia/Tokyo", 930), "^HSI": ("Asia/Hong_Kong", 970),
          "^GDAXI": ("Europe/Berlin", 1050)}
 
@@ -353,6 +353,8 @@ def main():
     publish(brief, os.environ.get("KCDT_HISTORY"))
     if econ:  # the brief fetched a fresh calendar: the 經濟 page gets it too
         data["econ"], data["econ_t"] = econ, now_utc()
+    from .nq import update as update_nq
+    update_nq(data)
     data["pm_t"], data["pm_d"] = brief["t"], brief["d"]
     write_page(data)
     if flag:

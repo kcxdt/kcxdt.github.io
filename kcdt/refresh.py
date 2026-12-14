@@ -46,6 +46,8 @@ def main():
             data["earn_live"] = live
     except Exception as e:  # results are a bonus; never lose the econ / news refresh over them
         print("live results failed:", e)
+    from .nq import update as update_nq
+    update_nq(data)
     apply_live_results(data)
     if not data.get("etfs"):  # the close build makes the ETF map; a site built before that feature gets it here
         try:

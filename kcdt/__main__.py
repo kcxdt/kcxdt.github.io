@@ -83,7 +83,8 @@ def write_page(data):
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
     version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "pm_t")}
-    feed = {**version, "econ": data.get("econ"), "news": data.get("news")}
+    version["nq_t"] = (data.get("nq") or {}).get("at")
+    feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news")}
     (OUT / "updates.json").write_text(json.dumps(feed, ensure_ascii=False), encoding="utf-8")
     (OUT / "version.json").write_text(json.dumps(version), encoding="utf-8")
 
@@ -132,6 +133,22 @@ def snapshot(data):
                 kc_out=sorted(was - {s["s"] for s in kc}))
 
 
+def track_membership(state, snapshot, previous):
+    """Track consecutive saved sessions only. Missing history breaks a streak."""
+    day = snapshot["d"]
+    members = {row[0] for row in snapshot["kc"]}
+    from .mkt import adjacent_session
+    contiguous = previous and adjacent_session(previous, 1) == day
+    for ticker, item in state.items():
+        if ticker not in members and item["count"]:
+            item.update(count=0, left=day if contiguous else None)
+    for ticker in members:
+        item = state.setdefault(ticker, {"count": 0})
+        if not contiguous or not item["count"]:
+            item.update(since=day, count=0, limited=not contiguous)
+        item["count"] += 1
+
+
 def keep_history(data, folder):
     """Save today's snapshot into `folder` (a checkout of the history branch) and publish all of them under site/h/.
     Returns (when the latest 盤前需知 was made, its New York date), or (None, None) if there is none yet."""
@@ -142,9 +159,14 @@ def keep_history(data, folder):
     out = OUT / "h"
     out.mkdir(parents=True, exist_ok=True)
     days = sorted(f.stem for f in folder.glob("20*.json"))
+    membership, previous = {}, None
     for d in days:
         old = json.loads((folder / f"{d}.json").read_text(encoding="utf-8"))
+        if d <= data["asof"] and "kc" in old and old.get("d") == d:
+            track_membership(membership, old, previous)
+            previous = d
         (out / f"{d}.json").write_text(json.dumps(public_risk_data(old), ensure_ascii=False), encoding="utf-8")
+    data["kcHistory"] = membership
     (out / "index.json").write_text(json.dumps(days), encoding="utf-8")
     # 盤前需知 briefs (written by kcdt.premarket) are kept in the same folder under pm/
     pm, pm_out = folder / "pm", OUT / "pm"
@@ -342,6 +364,8 @@ def main():
     data["earlyCloses"] = sorted(EARLY_CLOSES)
     OUT.mkdir(exist_ok=True)
     data["pm_t"], data["pm_d"] = keep_history(data, hist)
+    from .nq import update as update_nq
+    update_nq(data)
     data["checks"] = run_checks(data)
     for c in data["checks"]:
         print("check:", "ok" if c["lv"] == 0 else "LOOK" if c["lv"] == 1 else "PROBLEM", c["t"])
