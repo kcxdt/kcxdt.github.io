@@ -79,6 +79,13 @@ def write_page(data):
     """site/index.html (everything but the stock rows) and site/stocks.js, plus the static files the page loads."""
     write_static()  # also from the econ / pre-market refreshes, so a page that needs a new static file never ships without it
     data = public_risk_data(data)
+    # Intraday builds can start from a snapshot generated before the EPS fix.
+    for row in data["stocks"]:
+        pair = row.get("eqv")
+        if pair and (pair[0] < 0 or pair[1] <= 0):
+            row["eq"] = None
+            if row.get("g3eb") == "g":
+                row["g3e"] = row["g3eb"] = None
     (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")

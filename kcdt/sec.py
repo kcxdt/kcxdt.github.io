@@ -186,14 +186,19 @@ def apply(row, metrics):
         comparable = growth(vals[0], vals[4])
         yoy = [growth(vals[i], vals[i+4]) for i in range(3)]
         seq = [growth(vals[i], vals[i+1]) for i in range(3)]
+        if key == "eps" and any(vals[i] is None or vals[i] < 0 or (vals[i+4] or 0) <= 0 for i in range(3)):
+            yoy = [None]
         minimum = min(yoy) if None not in yoy else None
         rising = all(g > 0 for g in seq) if None not in seq else None
         if key == "eps":
+            if vals[0] is not None and (vals[0] < 0 or (vals[4] or 0) <= 0):
+                preserved.pop("g3e", None)
+                preserved.pop("g3eb", None)
             if row.get("eqv") and same_period and vals[4] is not None and row["eqv"] != [round(vals[0], 2), round(vals[4], 2)]:
                 row["epsDifference"] = row["eqv"]
             row.pop("eqd", None)
             row["epsSource"] = ("公司公告" if m.get("source") == "issuer" else "SEC") if vals[0] is not None else None
-            row.update(eps_yoy(vals, [], newest), eq=comparable, g3e=minimum,
+            row.update(eps_yoy(vals, [], newest), g3e=minimum,
                        g3eb="g" if minimum is not None else None, eps3=rising)
             if vals[4] is not None:
                 row["eqd"] = [newest[:7], m["periods"][4][:7]]
@@ -234,7 +239,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                      key=queue_order)
     verify = sorted((r for r in stocks if not r.get("fst") and r.get("qend") and r.get("erep")
                      and r["erep"] <= asof and (r.get("ndx") or r.get("sq") is None
-                     or (r.get("eqv") and not r.get("eqd")))), key=queue_order)
+                     or not r.get("eqd") or r["eqd"][0] != r["qend"][:7])), key=queue_order)
     headers = {"User-Agent": os.getenv("SEC_USER_AGENT") or "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
     def get(url):
         time.sleep(0.2)
@@ -247,7 +252,8 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     directory = cache.get("_directory", {})
     # Reuse complete cached results without repeatedly consuming the daily budget.
     def priority(row):
-        return (not row.get("ndx"), row["erep"], row["s"])
+        mismatch = row.get("eqd") and row["eqd"][0] != (row.get("qend") or "")[:7]
+        return (not bool(mismatch), not row.get("ndx"), row["erep"], row["s"])
 
     # Pending reports get the budget first, including due retries. Rechecking
     # already populated NDX rows must not crowd out the actual backlog.

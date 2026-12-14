@@ -356,6 +356,8 @@ def main():
     from .nq import update as update_nq
     update_nq(data)
     data["pm_t"], data["pm_d"] = brief["t"], brief["d"]
+    from .checks import run as run_checks
+    data["checks"] = run_checks(data, now=now)
     write_page(data)
     if flag:
         open(flag, "a").write("run=true\n")
