@@ -247,9 +247,11 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     directory = cache.get("_directory", {})
     # Reuse complete cached results without repeatedly consuming the daily budget.
     def priority(row):
-        return (not row.get("ndx"), not row.get("fst"), row["erep"], row["s"])
+        return (not row.get("ndx"), row["erep"], row["s"])
 
-    for row in sorted(pending + verify, key=lambda r: (queue_order(r)[:2], priority(r))):
+    # Pending reports get the budget first, including due retries. Rechecking
+    # already populated NDX rows must not crowd out the actual backlog.
+    for row in sorted(pending + verify, key=lambda r: (not r.get("fst"), queue_order(r)[:2], priority(r))):
         ticker, report = row["s"], row["erep"]
         entry = cache.get(ticker, {})
         if entry.get("report") != report or entry.get("asof", "") > asof:
@@ -304,7 +306,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
         if row.get("fst"):
             row["secReason"] = entry.get("reason") or ("cached" if entry.get("checked") else
                                                        "unavailable" if unavailable else "queued")
-    if pending:
+    if pending or verify:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(cache))
