@@ -44,7 +44,7 @@ def test_new_report_gets_first_lookup_before_prior_quarter_retry(tmp_path, monke
     path = tmp_path / "sec.json"
     now = 1800000000
     report = "2026-11-22"
-    path.write_text(json.dumps({"_directory":{"checked":now,"ids":{"NEW":1,"OLD":2,"FIRST":3}},
+    path.write_text(json.dumps({"_directory":{"checked":now,"ids":{"NEW":1,"OLD":2,"FIRST":3,"REVIEW":4}},
                                "NEW":{"report":"2026-07-20","checked":now-60},
                                "OLD":{"report":report,"checked":now-90000}}))
     monkeypatch.setattr(sec.time,"time",lambda:now)
@@ -59,9 +59,12 @@ def test_new_report_gets_first_lookup_before_prior_quarter_retry(tmp_path, monke
         return Reply()
     monkeypatch.setattr(sec.requests,"get",missing)
     rows=[dict(s=t,fst=True,erep=report if t!="FIRST" else "2026-11-01",qend="2026-06-30") for t in ("OLD","NEW","FIRST")]
-    status=sec.supplement(rows,"2026-12-02",path)
+    rows.append(dict(s="REVIEW", ndx=True, erep="2026-11-01", qend="2026-09-30"))
+    status=sec.supplement(rows,"2026-12-02",path,max_calls=3)
     assert calls == [3,1,2]
-    assert status["remaining"] == 3 and all(r["secReason"]=="noQuarter" for r in rows)
+    assert status["remaining"] == 3 and all(r["secReason"]=="noQuarter" for r in rows[:3])
+    sec.supplement(rows[3:],"2026-12-02",path)
+    assert calls == [3,1,2,4] and "REVIEW" in json.loads(path.read_text())
 
 def test_issuer_replay_skips_other_reports_and_preserves_restated_sec_values():
     record = sec.issuer_metrics("DELL", "2026-11-24", {})
