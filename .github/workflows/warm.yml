@@ -54,6 +54,7 @@ jobs:
       - if: steps.due.outputs.run == 'true'
         env:
           KCDT_MODE: warm
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           python -m kcdt
           TZ=America/New_York date +%F > cache/warm.txt

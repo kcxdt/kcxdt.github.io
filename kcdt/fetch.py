@@ -241,6 +241,18 @@ def report_history(series):
     return out
 
 
+def keep_last_fields(old, rec):
+    """Keep prior observations outside current inputs, with their original dates."""
+    saved = dict(old.get("_lastGood", {}))
+    for key in ("mcap", "sq", "inst", "beta", "pe", "fpe", "reva"):
+        if rec.get(key) is not None and rec[key] != []:
+            saved.pop(key, None)
+        elif old.get(key) is not None and old[key] != [] and old.get("_ts"):
+            saved[key] = dict(value=old[key], at=old["_ts"], quarter=old.get("qend"))
+    if saved:
+        rec["_lastGood"] = saved
+
+
 def _one(t):
     tk = yf.Ticker(t)
     info = tk.info or {}
@@ -354,12 +366,15 @@ def fundamentals(tickers, cache_file, max_age_days=7, max_calls=250, pause=0.6, 
     blank_due = {t for t in tickers if first and t in first and cache.get(t) and
                  all(cache[t].get(k) is None for k in ("mcap", "ind", "beta")) and
                  now - cache[t].get("_attempt", 0) >= RETRY_AFTER}
+    gaps_due = {t for t in (hot or ()) if t in tickers and t in cache
+                and any(cache[t].get(k) is None for k in ("beta", "inst", "sq", "mcap"))
+                and now - cache[t].get("_attempt", cache[t].get("_ts", 0)) >= 2*86400}
     current = lambda r: r.get("_v", 1) >= SCHEMA and not (r.get("epsq") and not r.get("qend")) and not (r and _blank(r) and not r.get("_empty"))
     age = lambda t: (current(cache.get(t, {})), cache.get(t, {}).get("_ts", 0))
     just = {t for t in tickers if reported_since(cache.get(t, {}), now)
             or (t in cache and reported_after_fetch(cache[t], reports.get(t), now))}
     retry = {t for t in tickers if t in cache and t not in just and retry_due(cache[t], reports.get(t), now)}
-    stale = sorted((t for t in tickers if t in just or t in retry or t in blank_due or age(t)[0] is False
+    stale = sorted((t for t in tickers if t in just or t in retry or t in blank_due or t in gaps_due or age(t)[0] is False
                     or now - age(t)[1] > (max_age_days if first is None or t in first else slow_age_days) * 86400),
                    key=lambda t: (0 if t in just or t in blank_due else 1 if hot and t in hot else 2 if t in retry else 3,
                                   first is not None and t not in first, age(t)))
@@ -385,6 +400,7 @@ def fundamentals(tickers, cache_file, max_age_days=7, max_calls=250, pause=0.6, 
                         rec[field] = old[field]
                     else:
                         rec.pop(field, None)
+            keep_last_fields(old, rec)
             rec["_ts"] = now
             # remember the last report date (Yahoo moves earningsTimestamp on to the next report)
             past = old.get("edate") if old.get("edate") and old["edate"] <= now else None
@@ -480,19 +496,24 @@ def _nasdaq_quarters(t):
             cur["rev"] = [_money(row.get(c)) for c in cols]
         elif label == "EPS" and cur is not None:
             cur["eps"] = [_money(row.get(c)) for c in cols]
+            cur["ends"] = []
+            for c in cols:
+                match = re.search(r"\((\d{2}/\d{2}/\d{4})\)", row.get(c) or "")
+                end = pd.to_datetime(match[1], format="%m/%d/%Y", errors="coerce") if match else None
+                cur["ends"].append(end.date().isoformat() if pd.notna(end) else None)
         elif label not in ("Revenue", "EPS", "Dividends"):
             cur = {"rev": [None] * 3, "eps": [None] * 3}
             quarters.append(cur)
     # newest first: latest fiscal year's quarters in reverse order, then the year before, ...
-    seq = [(q["rev"][i], q["eps"][i]) for i in range(3) for q in reversed(quarters)]
+    seq = [(q["rev"][i], q["eps"][i], q.get("ends", [None]*3)[i]) for i in range(3) for q in reversed(quarters)]
     while seq and seq[0][0] is None:  # quarters of the current year not reported yet
         seq.pop(0)
     out = []
-    for rev, eps in seq:  # keep only the unbroken run
+    for rev, eps, end in seq:  # keep only the unbroken run
         if rev is None:
             break
-        out.append((rev, eps))
-    return {"nrev": [x[0] for x in out], "neps": [x[1] for x in out]}
+        out.append((rev, eps, end))
+    return {"nrev": [x[0] for x in out], "neps": [x[1] for x in out], "nends": [x[2] for x in out]}
 
 
 def nasdaq_quarters(tickers, cache_file, max_age_days=7, max_calls=400, workers=4, reports=None, pending=()):
@@ -505,7 +526,7 @@ def nasdaq_quarters(tickers, cache_file, max_age_days=7, max_calls=400, workers=
     pending = set(pending)
     last_try = lambda t: max(cache.get(t, {}).get("_try", 0), cache.get(t, {}).get("_ts", 0))
     stale = sorted((t for t in tickers if now - last_try(t) >= RETRY_AFTER and
-                    (t in just or t in pending or now - cache.get(t, {}).get("_ts", 0) > max_age_days * 86400)),
+                    (t in just or t in pending or "nends" not in cache.get(t, {}) or now - cache.get(t, {}).get("_ts", 0) > max_age_days * 86400)),
                    key=lambda t: (t not in just and t not in pending, last_try(t)))[:max_calls]
 
     def one(t):
@@ -1008,7 +1029,10 @@ def nasdaq_recent_gaps(px, candidates):
                                             "todate": sessions[-1].date().isoformat(), "limit": 10},
                                     headers=NASDAQ_UA, timeout=5)
             response.raise_for_status()
-            return response.json()["data"]["tradesTable"]["rows"] or []
+            data = response.json()["data"]
+            if data.get("symbol") and data["symbol"].replace(".", "-").upper() != ticker:
+                return []
+            return data["tradesTable"]["rows"] or []
         except (requests.RequestException, KeyError, TypeError, ValueError):
             return []
 

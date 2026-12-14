@@ -82,6 +82,10 @@ def write_page(data):
     (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
+    version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "pm_t")}
+    feed = {**version, "econ": data.get("econ"), "news": data.get("news")}
+    (OUT / "updates.json").write_text(json.dumps(feed, ensure_ascii=False), encoding="utf-8")
+    (OUT / "version.json").write_text(json.dumps(version), encoding="utf-8")
 
 
 def render(data):
@@ -269,7 +273,8 @@ def main():
     pending = {t for t in want if quarter_behind(fund.get(t, {}), nq_rep.get(t))
                and now - max(nq_rep.get(t) or 0, reports.get(t) or 0) <= 45 * 86400}
     nq = nasdaq_quarters(want, ROOT / "cache" / "nasdaq_quarters.json", max_calls=budget["nq"], reports=nq_rep, pending=pending)
-    fund = {t: {**rec, **nq.get(t, {}), "_ts": max(rec.get("_ts", 0), nq.get(t, {}).get("_ts", 0))}
+    fund = {t: {**rec, **{k: v for k, v in nq.get(t, {}).items() if not k.startswith("_")},
+                "_nq_ts": nq.get(t, {}).get("_ts")}
             for t, rec in fund.items()}
     prof = profiles(list(meta.index), ROOT / "cache" / "profiles.json", have={t for t, r in fund.items() if r.get("ind")},
                     max_calls=budget["prof"])
@@ -282,16 +287,29 @@ def main():
     ydates = earnings_dates(order, ROOT / "cache" / "earnings_dates.json", known=soon, max_calls=budget["edates"])
     say("earnings dates")
     if mode == "warm":
+        # Warm only the SEC cache, using a published session so partial intraday bars cannot enter it.
+        from urllib.request import urlopen
+        try:
+            with urlopen(SITE + "data.json", timeout=20) as response:
+                published = json.load(response)
+            status = supplement(published["stocks"], published["asof"], ROOT / "cache" / "sec_quarters.json",
+                                max_calls=120, seconds=180)
+            say(f"Midday SEC review: {status}")
+        except (OSError, ValueError, KeyError) as exc:
+            print("SEC cache warm-up deferred:", exc)
         print("warm run: caches refreshed, nothing published")
         return
     data = build(px, all_meta, fund, fear_greed(ROOT / "cache" / "fear_greed.json"), earn, done, prof, ydates)
     review_large_moves(data["stocks"], px["Close"], px["Close"]["^GSPC"].dropna().index)
-    data["secStatus"] = supplement(data["stocks"], data["asof"], ROOT / "cache" / "sec_quarters.json")
+    data["secStatus"] = supplement(data["stocks"], data["asof"], ROOT / "cache" / "sec_quarters.json", max_calls=100)
     data["fcov"] = list(coverage(data["stocks"]))
     say(f"SEC quarters: {data['secStatus']}")
     try:
         listings, data["etfNames"] = load_listings(ROOT / "cache", pd.Timestamp.now(tz=NY).date())
         data["listings"] = searchable(px, data["stocks"], data["special"], listings)
+        for row in data["stocks"]:
+            if row.get("fill") and row["s"] not in listings[0]:
+                row["listingReview"] = True
     except RuntimeError as exc:
         # A cold-cache directory outage must not block the market close.
         say(f"IPO directory unavailable: {exc}; trying last published names")
