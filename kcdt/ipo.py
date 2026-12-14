@@ -74,12 +74,15 @@ def load_listings(cache, today):
                 recent[s] = today.isoformat()
     offers = {s: v for s, v in old.get("offers", {}).items() if s in recent and s in names and v["name"] == names[s]}
     upcoming = dict(old.get("upcoming", {}))
+    verified = []
     for month in sorted({today.replace(day=1), (today.replace(day=1) - timedelta(days=1)).replace(day=1),
                          (today.replace(day=28) + timedelta(days=4)).replace(day=1)}):
         try:
             r = requests.get(CALENDAR, params={"date": month.strftime("%Y-%m")}, headers=NASDAQ_UA, timeout=15)
             r.raise_for_status()
             data = r.json()["data"]
+            if not isinstance(data, dict):
+                continue
             for row in (data.get("priced") or {}).get("rows") or []:
                 s = symbol(row.get("proposedTickerSymbol"))
                 if s in names:
@@ -90,23 +93,27 @@ def load_listings(cache, today):
                             and priced.date() <= today and re.fullmatch(r"\d+(?:\.\d+)?", amount)
                             and float(amount) > 0 and not OTHER.search(row.get("companyName") or "")):
                         offers[s] = dict(price=float(amount), date=priced.date().isoformat(), name=names[s])
-            if "upcoming" in data:
+            rows = (data.get("upcoming") or {}).get("rows")
+            if isinstance(rows, list):
                 prefix = month.strftime("%Y-%m")
-                upcoming = {s: v for s, v in upcoming.items() if not v[1].startswith(prefix)}
-                for row in (data["upcoming"] or {}).get("rows") or []:
+                batch = {s: v for s, v in upcoming.items() if not v[1].startswith(prefix)}
+                for row in rows:
                     s = symbol(row.get("proposedTickerSymbol"))
                     when = pd.to_datetime(row.get("expectedPriceDate"), errors="coerce")
                     name = row.get("companyName") or ""
                     exchange = (row.get("proposedExchange") or "").upper()
                     if s and name and not OTHER.search(name) and exchange.startswith(("NASDAQ", "NYSE")) and pd.notna(when):
-                        upcoming[s] = [name, when.date().isoformat()]
-        except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+                        batch[s] = [name, when.date().isoformat()]
+                upcoming = batch
+                if month >= today.replace(day=1):
+                    verified.append(prefix)
+        except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
             print(f"IPO calendar {month}: {exc}")
     upcoming = {s: v for s, v in upcoming.items() if v[1] >= today.isoformat()}
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(dict(state, recent=recent, upcoming=upcoming, offers=offers)), encoding="utf8")
     temp.replace(path)
-    return (names, recent, upcoming, offers), etfs
+    return (names, recent, upcoming, offers, dict(checked=today.isoformat(), months=verified)), etfs
 
 
 def searchable(px, stocks, special, sources):

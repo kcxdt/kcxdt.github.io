@@ -248,7 +248,8 @@ def _yf_bars(tickers, period, interval, prepost):
             if g.index.tz is None:
                 g.index = g.index.tz_localize("UTC")
             out[t] = g.tz_convert(NY)
-        time.sleep(2)
+        if i + 50 < len(tickers):
+            time.sleep(2)
     return out
 
 

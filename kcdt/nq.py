@@ -27,17 +27,21 @@ def snapshot(bars, now):
     if session.empty:
         return None
 
-    gaps = {}
+    gaps, partial = {}, {}
 
     def window(key, left, right):
         end = min(right, cutoff)
         if end <= left:
             return None
         block = bars[(bars.index >= left) & (bars.index < end)]
-        # Never publish a range or a VWAP based on a partial set of bars.
+        # Partial ranges stay separate from complete levels and never include VWAP.
         missing = int((end-left).total_seconds() / 300) - len(block)
         if missing:
             gaps[key] = missing
+            if key != "today" and not block.empty:
+                partial[key] = dict(high=float(block.High.max()), low=float(block.Low.min()), bars=len(block),
+                                    start=block.index[0].strftime("%m-%d %H:%M"),
+                                    end=(block.index[-1]+pd.Timedelta(minutes=5)).strftime("%m-%d %H:%M"))
             return None
         data = dict(high=float(block.High.max()), low=float(block.Low.min()), last=float(block.Close.iloc[-1]))
         vol = block.get("Volume")
@@ -49,7 +53,7 @@ def snapshot(bars, now):
     opening = midnight + pd.Timedelta(minutes=570)
     return dict(day=day, previous=prev, last=float(session.Close.iloc[-1]),
                 at=(session.index[-1]+pd.Timedelta(minutes=5)).tz_convert("UTC").isoformat(),
-                gaps=gaps, overnight=window("overnight", start, opening), pre=window("pre", midnight+pd.Timedelta(hours=4), opening),
+                partial=partial, gaps=gaps, overnight=window("overnight", start, opening), pre=window("pre", midnight+pd.Timedelta(hours=4), opening),
                 today=window("today", start, midnight+pd.Timedelta(hours=17)),
                 prior=window("prior", prior+pd.Timedelta(minutes=570), prior+pd.Timedelta(minutes=close_minute(prev))))
 
@@ -82,7 +86,10 @@ def update(data, now=None):
                     result = snapshot(complete_bars(bars, minute), now) or result
             except Exception as error:
                 print("NQ minute fallback unavailable:", type(error).__name__)
-        if result and result["at"] >= (data.get("nq") or {}).get("at", ""):
+        old = data.get("nq") or {}
+        if result and (result["at"] > old.get("at", "") or
+                       (result["at"] == old.get("at") and
+                        sum(result["gaps"].values()) <= sum(old.get("gaps", {}).values()))):
             data["nq"] = result
     except Exception as error:
         print("NQ unavailable:", type(error).__name__)
