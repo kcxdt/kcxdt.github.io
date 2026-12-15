@@ -329,9 +329,12 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
     hi252, lo252 = h.rolling(252).max(), l.rolling(252).min()
     last, prev = c.iloc[-1], c.iloc[-2]
     chg = (last / prev.where(prev > 0) - 1) * 100
-    ret = {k: (last / c.shift(k).iloc[-1].where(lambda x: x > 0) - 1) * 100 for k in (5, 15, 21, 63, 126, 252)}
-    rs_rank = _rs_rank(c, -1)
-    rs_prev = _rs_rank(c, -2)  # yesterday's rank, for 今日有咩變咗
+    ret = {}
+    for k in (5, 15, 21, 63, 126, 252):
+        base = raw[tick].iloc[-1 - k] if len(raw) > k else pd.Series(np.nan, index=tick)
+        ret[k] = (last / base.where(base > 0) - 1) * 100
+    rs_rank = _rs_rank(c, -1, raw[tick])
+    rs_prev = _rs_rank(c, -2, raw[tick])  # yesterday's rank, for 今日有咩變咗
     ma50p, ma200p = ma50.iloc[-2], ma200.iloc[-2]
     avgv50 = v.rolling(50).mean().iloc[-1]
     rvol = v.iloc[-1] / avgv50.where(avgv50 > 0)
@@ -542,11 +545,12 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
         nfund=sum(1 for s in stocks if s.get("mcap") is not None), fcov=list(coverage(stocks)))
 
 
-def _rs_rank(c, i):
+def _rs_rank(c, i, raw=None):
     """RS on session i: 3-month return x40% + 1-, 6- and 12-month x20% each, ranked 1-99 across the pool."""
     if len(c) < 252 - i:
         return pd.Series(np.nan, index=c.columns)
-    ret = lambda k: (c.iloc[i] / c.iloc[i - k].where(lambda x: x > 0) - 1) * 100
+    bases = c if raw is None else raw
+    ret = lambda k: (c.iloc[i] / bases.iloc[i - k].where(lambda x: x > 0) - 1) * 100
     rs = 0.4 * ret(63) + 0.2 * ret(126) + 0.2 * ret(252) + 0.2 * ret(21)
     return (rs.where(np.isfinite(rs)).rank(pct=True) * 98 + 1).round()
 

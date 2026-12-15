@@ -13,18 +13,38 @@ const core=[
   section('let DB = LocalDB','// true until Firebase'),
   section('let TR = []','const JSBY='),
   section('const futRoot =','let jMokNeed'),
-  section('const p2 = n','// Pictures inside'),
+  section('const JX_F=','// Pictures inside'),
+  section('let jSessionManual=', 'function jFillsDerive'),
+  section('function jxParse()', 'function jxDraw()'),
+  section('function jxMerge(', 'function jxInit()'),
   section('async function jReload()', '// (rows starting')
 ].join('\n');
 const env=new Function('assert',`
-  const LocalDB={}, BY={}, esc=x=>x, nyNow=()=>new Date(), ymd=d=>d.toISOString().slice(0,10);
-  const $=()=>({classList:{toggle(){}}}), jCount=()=>{}, jRender=()=>{}, joLoad=async()=>{},loadErr=()=>{};
+  const Store=new Map(), LocalDB={}, BY={}, esc=x=>x, nyNow=()=>new Date(), ymd=d=>d.toISOString().slice(0,10);
+  const inputs={open:{value:'2026-12-14'},otime:{value:'09:45'},osess:{value:''}};
+  const $=()=>({classList:{toggle(){}},elements:inputs,value:'NY'}), jCount=()=>{}, jRender=()=>{}, joLoad=async()=>{},loadErr=()=>{};
   let J_ERR=false, AUTH_WAIT=false;
   ${core}
-  return {calc,jLedger,jxRow,jxNum,jxDate,maxDD,closedOrder,jInstant,
+  function exported(trades){
+    let captured;
+    const TR=trades, csvDownload=(name,lines)=>captured=lines;
+    const click=${section("    $('j-csv').onclick=","    $('j-bak').onclick").split('onclick=')[1]};
+    click();
+    return captured;
+  }
+  function roundTrip(trades){
+    const rows=exported(trades);
+    JX={rows,map:jxAutoMap(rows[0]),r0:0,hrow:0,img:{}};
+    return jxParse();
+  }
+  return {migrationAllowed,jxMerge,calc,jLedger,jxRow,jxNum,jxDate,maxDD,closedOrder,jInstant,holdLabel,jToday,jProblem,backupTrades,
+    roundTrip,inputs,derive(manual){jSessionManual=manual;jDeriveSession()},
     reload:jReload, records:()=>TR, switch(db){DB=db;authEpoch++},account};
 `)(assert);
 const {calc,jLedger,jxRow,maxDD,closedOrder}=env;
+assert.ok(env.migrationAllowed('A'));
+assert.ok(!env.migrationAllowed('B'));
+assert.ok(env.migrationAllowed('A'));
 const sample={id:'a',open:'2026-12-14',close:'2026-12-14',tz:'NY',otime:'09:30',ctime:'10:00',sym:'X',buy:100,sell:110,side:'L',qty:1};
 const trade=x=>calc({...sample,...x});
 const fill=(a,q,p,tm)=>({a,q,p,d:sample.open,tm});
@@ -57,3 +77,46 @@ finish([{id:'A'}]); await old;
 assert.equal(env.records()[0].id,'B');
 await assert.rejects(request.put('trades',sample),/account changed/);
 console.log('journal logic and account isolation passed');
+
+assert.equal(env.jToday('HK',new Date('2026-12-14T17:00:00Z')),'2026-12-15');
+assert.equal(env.jToday('NY',new Date('2026-12-14T17:00:00Z')),'2026-12-14');
+assert.equal(trade({open:'2026-03-08',close:'2026-03-08',otime:'01:30',ctime:'03:30'}).holdTxt,'1 小時');
+assert.equal(trade({open:'2026-11-01',close:'2026-11-01',otime:'01:30',ctime:'03:30'}).holdTxt,'3 小時');
+assert.ok(Number.isNaN(env.jInstant('2026-03-08','02:30','NY')));
+const brief=trade({open:'2026-12-13',otime:'23:50',ctime:'00:10'});
+assert.equal(env.holdLabel(brief.holdD*1440),'20 分鐘');
+env.derive(false);
+assert.equal(env.inputs.osess.value,'reg');
+env.inputs.otime.value='08:01';
+env.derive(false);
+assert.equal(env.inputs.osess.value,'pre');
+env.inputs.osess.value='post';
+env.derive(true);
+assert.equal(env.inputs.osess.value,'post');
+assert.equal(env.jxDate('2026-02-31',true),null);
+assert.equal(env.jxDate('2024-02-29',true).d,'2024-02-29');
+assert.equal(env.jxNum('1e3'),1000);
+assert.equal(env.jxNum('x2.5x4'),null);
+assert.equal(env.jxNum('($1,234.50)'),-1234.5);
+assert.equal(env.jxNum('1,23'),null);
+assert.ok(env.jProblem({...sample,ctime:'08:30'}));
+assert.ok(env.jProblem({...sample,fills:[...legs,{a:'out',q:5,p:11}]}));
+assert.equal(env.backupTrades([sample,sample,{...sample,id:'x',buy:null},{...sample,id:'z',mkt:'fut',mult:0},null]).length,1);
+const sheet=[{...sample,sym:'MNQ',mkt:'fut',mult:2,cm:'Z26',fee:2,buy:100.1234},
+  {...sample,id:'b',tz:'HK',sell:null,close:null,ctime:'',qty:3,fills:legs},
+  {...sample,id:'c',plan:true,qty:null,close:null,sell:null,ctime:''}];
+const parsed=env.roundTrip(sheet);
+assert.deepEqual(parsed.bad,[]);
+const rows=parsed.ok.map(([,t])=>t);
+assert.equal(rows.length,3);
+assert.deepEqual(rows.map(t=>calc(t).pl),sheet.map(t=>calc(t).pl));
+assert.equal(rows[0].mult,2);
+assert.equal(rows[0].cm,'Z26');
+assert.equal(rows[1].tz,'HK');
+assert.deepEqual(rows[1].fills,legs);
+assert.equal(rows[2].plan,true);
+const blank=importTrade('MNQ');
+assert.equal(env.jxMerge({fee:4,shots:['keep']},blank).fee,4);
+assert.equal(env.jxMerge({fee:4},{...blank,fee:0}).fee,0);
+assert.equal(env.backupTrades([{...sample,mkt:'fut',sym:'MNQ',mult:20}]).length,0);
+console.log('timezone, validation and CSV round trip passed');

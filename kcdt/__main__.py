@@ -126,10 +126,13 @@ EXCL = {"Consumer Cyclical", "Consumer Defensive", "Basic Materials", "Financial
 
 def pass_kc(s, y=False):
     """KC's default conditions on today's numbers, or yesterday's technicals when y is True."""
-    d50, x50, vol, c = (s.get("pd50"), s.get("px50"), s.get("pvol"), s["c"] / (1 + (s["chg"] or 0) / 100)) if y else \
-        (s["d50"], s["x50"], s["vol"], s["c"])
-    if y and "pc" in s:
-        c = s["pc"]
+    if y:
+        d50, x50, vol = s.get("pd50"), s.get("px50"), s.get("pvol")
+        c = s.get("pc")
+        if "pc" not in s and s.get("chg") is not None and s["chg"] > -100:
+            c = s["c"] / (1 + s["chg"] / 100)
+    else:
+        d50, x50, vol, c = s["d50"], s["x50"], s["vol"], s["c"]
     above = s.get("pabove50" if y else "above50", d50 is not None and d50 > 0)
     ok = lambda k, f: s.get(k) is not None and f(s[k])
     return (s.get("us") is not False and ok("mcap", lambda v: v >= 0.3) and ok("sq", lambda v: v > 5)
@@ -141,13 +144,15 @@ def snapshot(data):
     """What the page showed today, kept for 歷史日期檢視 (never rebuilt later from newer data)."""
     st = data["stocks"]
     kc = [s for s in st if pass_kc(s)]
-    was = {s["s"] for s in st if s.get("pd50") is not None and pass_kc(s, y=True)}
+    comparable = {s["s"] for s in st if not s.get("fill") and not s.get("prevMissing")
+                  and s.get("vol") is not None and s.get("pvol") is not None and s.get("pd50") is not None}
+    was = {s["s"] for s in st if s["s"] in comparable and pass_kc(s, y=True)}
     row = lambda s: [s["s"], s.get("n"), s["c"], s["chg"], s["rsr"], s["d50"], s["tt"], s["mvp"], s.get("sec"), s.get("edate")]
     return dict(d=data["asof"], built=data.get("built"), hist=data["hist"][-2:], rules=data["rules"],
                 tech=dict(hist=data["tech"]["hist"][-2:], rules=data["tech"]["rules"]) if data.get("tech") else None,
                 breadth=data["breadth"], sectors=data["sectors"], rebound=data.get("rebound"), panic=data.get("panic"),
                 fng={k: (data.get("fng") or {}).get(k) for k in ("score", "rating")},
-                kc=[row(s) for s in sorted(kc, key=lambda s: -(s["rsr"] or 0))], kc_in=sorted({s["s"] for s in kc} - was),
+                kc=[row(s) for s in sorted(kc, key=lambda s: -(s["rsr"] or 0))], kc_in=sorted(({s["s"] for s in kc} & comparable) - was),
                 kc_out=sorted(was - {s["s"] for s in kc}))
 
 
