@@ -31,6 +31,40 @@ def test_204_retry_and_exact_threshold(monkeypatch):
     assert waits == [30]
 
 
+@pytest.mark.parametrize("bad", [None, {"data": None}, {"data": []}, {"data": {"symbol": None}},
+                                 {"data": {"symbol": "BAD", "tradesTable": None}},
+                                 {"data": {"symbol": "BAD", "tradesTable": {"rows": [None, {"date": []}]}}},
+                                 TimeoutError("offline")])
+def test_205_optional_gap_failure_after_price_validation(monkeypatch, bad, capsys):
+    from kcdt import fetch
+
+    close = prices(998)["Close"].rename(columns={"998": "BAD", "999": "BRK-B"})
+    close.loc[pd.Timestamp("2026-12-10")] = 1.
+    frames = {k: close.sort_index().copy() for k in ("Open", "High", "Low", "Close", "Volume")}
+    monkeypatch.setattr(site, "fetch_prices", lambda meta: frames)
+    px = site.checked_prices(None, NOW)
+    assert site.last_day_coverage(px) == (0.998, "2026-12-14")
+    rows = [dict(date="12/11/2026", close="1"),
+            dict(date="12/14/2026", open="1", high="1.3", low="0.9", close="$1.20", volume="1,200")]
+
+    def get(url, **kwargs):
+        if "/BAD/" in url:
+            if isinstance(bad, Exception):
+                raise bad
+            body = bad
+        else:
+            body = {"data": {"symbol": "brk.b", "tradesTable": {"rows": rows}}}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
+
+    monkeypatch.setattr(fetch.requests, "get", get)
+    site.nasdaq_recent_gaps(px, ["BAD", "BRK-B"])
+    assert pd.isna(px["Close"]["BAD"].iloc[-1])
+    assert "BAD" in capsys.readouterr().out
+    assert px["Close"]["BRK-B"].iloc[-1] == 1.2
+    assert px["Volume"]["BRK-B"].iloc[-1] == 1200
+    assert set(px["Close"].attrs["verified_bars"]) == {"BRK-B"}
+
+
 def test_download_error_retries_once_and_success_needs_no_retry(monkeypatch):
     events = [RuntimeError("Yahoo unavailable"), prices(1000), prices(1000)]
     waits = []
@@ -126,6 +160,10 @@ def test_render_preserves_close_chart_and_history(tmp_path, monkeypatch):
     original = [history.read_bytes(), chart.read_bytes()]
     republish.main(now=NOW)
     saved = json.loads((tmp_path / "data.json").read_text(encoding="utf-8"))
+    packet = json.loads((tmp_path / "stocks.js").read_text(encoding="utf-8").split("=", 1)[1].split(";if(")[0])
+    for period in (50, 200):
+        col = packet["k"].index(f"above{period}")
+        assert sum(row[col] for row in packet["r"]) == saved["breadth"]["usa"][f"a{period}"]
     assert saved["built"] == data["built"] and saved["asof"] == data["asof"]
     assert saved["stocks"] == json.loads(before)["stocks"]
     assert original == [history.read_bytes(), chart.read_bytes()]
