@@ -6,9 +6,7 @@ name: Daily update
 # A Claude scheduled task also checks at 17:47 New York and dispatches this workflow when the close is missing.
 # The slow fundamentals refresh runs at midday in refresh.yml, so this build takes ~10 minutes, not ~26.
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/daily.yml']
+  # Template-only deployments use publish.yml. A merge must not trigger a full price download.
   schedule:
     # 13:50 New York on potential winter half days; --if-due checks the exchange calendar.
     - cron: "50 18 24,26,27 11,12 *"
@@ -68,7 +66,18 @@ jobs:
           KCDT_HISTORY: hist
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           KCDT_MODE: close
-        run: python -m kcdt ${{ (github.event_name == 'schedule' || inputs.if_due) && '--if-due' || '' }}
+        run: python -m kcdt --reuse-same-close ${{ (github.event_name == 'schedule' || inputs.if_due) && '--if-due' || '' }}
+      - name: Load existing site only on price failure
+        if: steps.build.outputs.run == 'reuse'
+        uses: actions/cache/restore@v4
+        with:
+          path: site
+          key: site-latest
+          restore-keys: site-
+          fail-on-cache-miss: true
+      - name: Verify same-session close and keep the original timestamps
+        if: steps.build.outputs.run == 'reuse'
+        run: python -m kcdt.republish --same-close
       - name: Save today's snapshot
         if: github.ref == 'refs/heads/main' && steps.build.outputs.run == 'true'
         run: |
@@ -79,17 +88,17 @@ jobs:
           git push --quiet origin history
       # The intraday econ refresh (econ.yml) starts from this build
       - uses: actions/cache/save@v4
-        if: github.ref == 'refs/heads/main' && steps.build.outputs.run == 'true'
+        if: github.ref == 'refs/heads/main' && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
         with:
           path: site
-          key: site-${{ github.run_id }}
+          key: site-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v3
-        if: steps.build.outputs.run == 'true'
+        if: github.ref == 'refs/heads/main' && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
         with:
           path: site
   deploy:
     needs: build
-    if: needs.build.outputs.run == 'true'
+    if: github.ref == 'refs/heads/main' && (needs.build.outputs.run == 'true' || needs.build.outputs.run == 'reuse')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -119,7 +128,7 @@ jobs:
             gh issue create --label update-failed --title "KCDT daily update failed" --assignee "$NOTIFY" \
               --body "@$NOTIFY 今日自動更新失敗，網站仍然顯示上次嘅數據。Log: $RUN_URL"
           fi
-      - if: needs.build.result == 'success' && needs.deploy.result == 'success'
+      - if: needs.build.outputs.run == 'true' && needs.build.result == 'success' && needs.deploy.result == 'success'
         run: |
           for n in $(gh issue list --label update-failed --state open --json number -q '.[].number'); do
             gh issue close "$n" --comment "Fixed: $RUN_URL"
@@ -129,7 +138,7 @@ jobs:
       # the close is already built (Worker 16:40 / 18:40 New York, GitHub's later slots), so results that Yahoo
       # posts an hour or two after the release still reach the page that evening.
       - name: Look up tonight's earnings results
-        if: needs.build.result == 'success' && needs.deploy.result != 'failure'
+        if: needs.build.outputs.run != 'reuse' && needs.build.result == 'success' && needs.deploy.result != 'failure'
         run: |
           h=$(TZ=America/New_York date +%H); d=$(TZ=America/New_York date +%u)
           if [ "$d" -le 5 ] && [ "$((10#$h))" -ge 16 ]; then gh workflow run econ.yml --ref main; else echo "not a weekday evening in New York"; fi
