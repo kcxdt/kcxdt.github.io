@@ -307,8 +307,8 @@ def build_brief(data, now=None):
              earn_today=earn_today, earn_done=earn_done, earn_next=earn_next, nd=next_bday(today), movers=mv)
     if now.hour * 60 + now.minute >= 570:
         b["late"] = True  # made after the 09:30 open: the "pre-market" prices include regular-session trading
-    b["score"] = [round(h["score"] * 100 / 16) for h in (data.get("hist") or [])[-1:]] + \
-        [round(h["score"] * 100 / 16) for h in ((data.get("tech") or {}).get("hist") or [])[-1:]]
+    b["score"] = [(round(h["score"] * 100 / 16) if h.get("score") is not None else None) for h in (data.get("hist") or [])[-1:]] + \
+        [(round(h["score"] * 100 / 16) if h.get("score") is not None else None) for h in ((data.get("tech") or {}).get("hist") or [])[-1:]]
     print(f"premarket {today}: {len(idx)} indices, {len(etf)} ETFs, {len(mkt)} market items, {len(world)} world, "
           f"{len(b['econ'])} releases, {len(earn_today)} reporting today, {len(earn_next)} next day, {len(earn_done)} reported, {len(mv)} movers")
     return b, econ

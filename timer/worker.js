@@ -74,7 +74,11 @@ async function quotes(request, url, ctx) {
   await Promise.all(syms.map(async (s) => {
     const m = MEM.get(s);
     if (m && now - m.t < 60) { q[s] = m.v; return; }
-    try { q[s] = await delayed(s, now); MEM.set(s, { t: now, v: q[s] }); } catch (e) { console.log(`${s}: ${e.message}`); }
+    try {
+      const item = await delayed(s, now), last = MEM.get(s);
+      if (last?.v && item && (last.v.at > item.at || (last.v.at === item.at && last.t > now))) q[s] = last.v;
+      else if (item) { q[s] = item; MEM.set(s, { t: now, v: item }); }
+    } catch (e) { console.log(`${s}: ${e.message}`); }
   }));
   // the day figures only when asked for (one stock page), so the watchlist's answer stays small
   if (url.searchParams.get("x") !== "1") for (const s in q) if (q[s] && q[s].x) q[s] = { ...q[s], x: undefined };
@@ -91,32 +95,75 @@ async function delayed(sym, now) {
   return pick((await res.json()).chart.result[0], now);
 }
 
+// Same equity calendar as kcdt/mkt.py (checked by tests/test_audit.py).
+const CLOSED = new Set([
+  "2026-01-01","2026-01-19","2026-02-16","2026-04-03","2026-05-25","2026-06-19","2026-07-03",
+  "2026-09-07","2026-11-26","2026-12-25","2027-01-01","2027-01-18","2027-02-15","2027-03-26",
+  "2027-05-31","2027-06-18","2027-07-05","2027-09-06","2027-11-25","2027-12-24"
+]);
+const SHORT = new Set(["2026-11-27","2026-12-24","2027-11-26"]);
+const nyHour = new Intl.DateTimeFormat("en-GB", {timeZone:"America/New_York", hour:"2-digit",hourCycle:"h23"});
+const dayName = d => new Date(d * 86400000).toISOString().slice(0,10);
+function previousDay(d) {
+  do { --d; } while ([0,6].includes(new Date(d * 86400000).getUTCDay()) || CLOSED.has(dayName(d)));
+  return d;
+}
+
 // The last bar that ended at least DELAY seconds ago, the regular-session close before it, and which session it was in.
 // Exported for the test in tests/test_worker_quotes.mjs.
 export function pick(r, now) {
-  const ts = r.timestamp || [], c = (r.indicators.quote[0] || {}).close || [], gran = 300;
-  // A bar's close is the price at its end; Yahoo's newest bar is unfinished and stamped with its last trade's time
-  const end = (k) => (ts[k] % gran ? ts[k] : ts[k] + gran);
-  let i = ts.length - 1;
-  while (i >= 0 && (c[i] == null || end(i) > now - DELAY)) i--;
-  if (i < 0) return null;
-  const tz = r.meta.gmtoffset || 0, day = (t) => Math.floor((t + tz) / 86400);
-  // Regular hours are 09:30 to 16:00 New York; Yahoo gives the day's own times in currentTradingPeriod, but for
-  // older days only the clock time is the same, so compare the time of day.
-  const tod = (t) => (((t + tz) % 86400) + 86400) % 86400;
-  const reg = r.meta.currentTradingPeriod && r.meta.currentTradingPeriod.regular;
-  const open = reg ? tod(reg.start) : 34200, close = reg ? tod(reg.end) : 57600;
-  const inReg = (t) => tod(t) >= open && tod(t) < close;
+  const source = r?.timestamp, input = r?.indicators?.quote?.[0], gran = 300;
+  if (!Array.isArray(source) || !input || !Number.isFinite(now)) return null;
+  const barEnd = t => t % gran ? t : t + gran;
+  // Keep all fields of a bar together. No future or duplicate bar may enter any aggregate.
+  const rows = new Map();
+  for (let k=0; k<source.length; k++) {
+    const t=source[k], price=input.close?.[k];
+    if (!Number.isSafeInteger(t) || t<=0 || barEnd(t)>now-DELAY || !Number.isFinite(price) || price<=0) continue;
+    rows.set(t,k);
+  }
+  if (!rows.size) return null;
+  const ts=[...rows.keys()].sort((a,b)=>a-b);
+  const fields={};
+  for (const key of ["open","high","low","close","volume"]) {
+    fields[key]=ts.map(t=>{
+      const x=input[key]?.[rows.get(t)];
+      return Number.isFinite(x) && (key==="volume" ? x>=0 : x>0) ? x : null;
+    });
+  }
+  const c=fields.close, i=ts.length-1, end=k=>barEnd(ts[k]);
+  r={timestamp:ts, indicators:{quote:[fields]}, meta:r.meta};
+  // Cache by UTC hour within this response. DST can change between two adjacent sessions.
+  const offsets = new Map();
+  function local(t) {
+    const h = Math.floor(t/3600);
+    if (!offsets.has(h)) offsets.set(h, ((Number(nyHour.format(t*1000))-h%24+12)%24-12)*3600);
+    return t+offsets.get(h);
+  }
+  const day = t => Math.floor(local(t)/86400), tod = t => local(t)%86400;
+  const reg = r.meta?.currentTradingPeriod?.regular;
+  const open = 34200, ends = new Map();
+  function closing(t) {
+    const date = day(t);
+    if (!ends.has(date)) {
+      const end = reg && Number.isFinite(reg.start) && Number.isFinite(reg.end) && day(reg.start)===date ? tod(reg.end) : 57600;
+      ends.set(date, SHORT.has(dayName(date)) ? 46800 : end);
+    }
+    return ends.get(date);
+  }
+  const inReg = t => tod(t)>=open && tod(t)<closing(t);
   const d = day(ts[i]);
   let sess = inReg(ts[i]) ? "reg" : tod(ts[i]) < open ? "pre" : "post";
   // Previous close = last regular-session bar on an earlier day than the price, for pre-market and regular hours;
   // after the close, it is that day's own regular close (so after-hours moves are measured from 16:00).
+  const expected = sess === "post" ? d : previousDay(d);
   let base = null;
   for (let j = i; j >= 0; j--) {
     if (c[j] == null || !inReg(ts[j])) continue;
-    if (sess === "post" ? day(ts[j]) <= d : day(ts[j]) < d) { base = c[j]; break; }
+    if (day(ts[j]) === expected && tod(end(j)) === closing(ts[j])) { base = c[j]; break; }
   }
   return { p: round(c[i]), at: end(i), sess, prev: base == null ? null : round(base),
+    prevDay: base == null ? null : dayName(expected),
     x: dayFigures(r, i, { day, tod, inReg, open, end }) };
 }
 
@@ -129,33 +176,34 @@ export function pick(r, now) {
 function dayFigures(r, i, { day: dayOf, tod, inReg, open, end }) {
   const ts = r.timestamp, Q = r.indicators.quote[0] || {}, d = dayOf(ts[i]);
   const H = Q.high || [], L = Q.low || [], C = Q.close || [], O = Q.open || [], V = Q.volume || [];
-  let pre = null, o = null, hi = null, lo = null, pv = 0, vol = 0;
+  let pre = null, o = null, hi = null, lo = null, pv = 0, vol = 0, missingVolume = false;
   for (let k = 0; k <= i; k++) {
     if (dayOf(ts[k]) !== d || C[k] == null) continue;
     const h = H[k] ?? C[k], l = L[k] ?? C[k];
-    if (tod(ts[k]) < open) {
+    if (tod(ts[k]) >= 14400 && tod(ts[k]) < open) {
       pre = pre ? [Math.max(pre[0], h), Math.min(pre[1], l)] : [h, l];
     } else if (inReg(ts[k])) {
-      if (o == null) o = O[k] ?? C[k];
+      if (tod(ts[k]) === open) o = O[k] ?? null;
       hi = hi == null ? h : Math.max(hi, h); lo = lo == null ? l : Math.min(lo, l);
+      if (V[k] == null) missingVolume = true;
       vol += V[k] || 0; pv += ((h + l + C[k]) / 3) * (V[k] || 0);
     }
   }
   // relative volume: earlier days' regular volume up to the same time of day as the last bar used
   let rv = null, rvn = 0;
-  if (o != null) {
+  if (o != null && !missingVolume) {
     const upto = inReg(ts[i]) ? tod(end(i)) : Infinity, by = new Map();
     for (let k = 0; k < ts.length; k++) {
       const dk = dayOf(ts[k]);
       if (dk >= d || !inReg(ts[k]) || tod(end(k)) > upto) continue;
-      by.set(dk, (by.get(dk) || 0) + (V[k] || 0));
+      by.set(dk, (by.get(dk) ?? 0) + (V[k] ?? NaN));
     }
     const past = [...by.values()].filter((x) => x > 0);
     rvn = past.length;
     if (rvn) rv = vol / (past.reduce((a, b) => a + b, 0) / rvn);
   }
-  const R = (x) => (x == null ? null : round(x));
-  return { pre: pre && [R(pre[0]), R(pre[1])], o: R(o), hi: R(hi), lo: R(lo), vwap: vol ? R(pv / vol) : null, vol,
-    rv: rv == null ? null : Math.round(rv * 100) / 100, rvn };
+  const R = (x) => Number.isFinite(x) ? round(x) : null;
+  return { pre: pre && [R(pre[0]), R(pre[1])], o: R(o), hi: R(hi), lo: R(lo), vwap: vol && !missingVolume ? R(pv / vol) : null, vol: missingVolume ? null : vol,
+    rv: Number.isFinite(rv) ? Math.round(rv * 100) / 100 : null, rvn };
 }
 const round = (x) => Math.round(x * 10000) / 10000;

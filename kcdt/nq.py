@@ -1,7 +1,17 @@
 """Delayed NQ=F observations, using NY equity dates and complete five-minute bars."""
+import numpy as np
 import pandas as pd
 
 from .mkt import NY, adjacent_session, close_minute, is_trading_day
+
+
+def valid_bars(rows):
+    finite = np.isfinite(rows[["Low", "High", "Close"]]).all(axis=1)
+    valid = finite & (rows.Low > 0) & (rows.Low <= rows.Close) & (rows.Close <= rows.High)
+    rows = rows[valid].copy()
+    if "Volume" in rows:
+        rows["Volume"] = rows.Volume.where(np.isfinite(rows.Volume) & (rows.Volume >= 0))
+    return rows
 
 
 def snapshot(bars, now):
@@ -14,15 +24,14 @@ def snapshot(bars, now):
     midnight = pd.Timestamp(day, tz=NY)
     prev = adjacent_session(day, -1)
     prior = pd.Timestamp(prev, tz=NY)
-    start = (midnight - pd.DateOffset(days=1)) + pd.Timedelta(hours=18)
+    evening = midnight.date() - pd.Timedelta(days=1)
+    start = pd.Timestamp(f"{evening} 18:00", tz=NY)
     cutoff = (now - pd.Timedelta(minutes=15)).floor("5min")
     if cutoff <= start:
         return None
-    bars = bars.tz_convert(NY).sort_index()
+    bars = valid_bars(bars.tz_convert(NY)).sort_index(kind='stable')
     bars = bars[~bars.index.duplicated(keep="last")]
     bars = bars[(bars.index < cutoff) & (bars.index.minute % 5 == 0) & (bars.index.second == 0)]
-    bars = bars.dropna(subset=["High", "Low", "Close"])
-    bars = bars[(bars.Low > 0) & (bars.Low <= bars.Close) & (bars.Close <= bars.High)]
     session = bars[bars.index >= start]
     if session.empty:
         return None
@@ -47,7 +56,9 @@ def snapshot(bars, now):
         vol = block.get("Volume")
         if vol is not None and vol.notna().all() and (vol >= 0).all() and vol.sum() > 0:
             typical = (block.High + block.Low + block.Close) / 3
-            data["vwap"] = round(float((vol * typical).sum() / vol.sum()), 2)
+            value = float((vol * typical).sum() / vol.sum())
+            if np.isfinite(value):
+                data["vwap"] = round(value, 2)
         return data
 
     opening = midnight + pd.Timedelta(minutes=570)
@@ -61,15 +72,14 @@ def snapshot(bars, now):
 def complete_bars(bars, minute):
     """A 5m gap can be filled only by all five 1m bars from the same source."""
     fields = ["High", "Low", "Close", "Volume"]
-    one = minute[fields].dropna().sort_index()
+    one = valid_bars(minute[fields]).dropna().sort_index(kind='stable')
     one = one[(one.index.second == 0) & ~one.index.duplicated(keep="last")]
-    one = one[(one.Low > 0) & (one.Low <= one.Close) & (one.Close <= one.High)]
     groups = one.resample("5min")
     five = groups.agg(dict(High="max", Low="min", Close="last", Volume="sum"))
     five = five[groups.Close.count() == 5]
     if bars is None or bars.empty:
         return five
-    main = bars[fields].dropna(subset=["High", "Low", "Close"])
+    main = valid_bars(bars[fields])
     return pd.concat([main, five[~five.index.isin(main.index)]]).sort_index()
 
 
@@ -90,6 +100,8 @@ def update(data, now=None):
         if result and (result["at"] > old.get("at", "") or
                        (result["at"] == old.get("at") and
                         sum(result["gaps"].values()) <= sum(old.get("gaps", {}).values()))):
-            data["nq"] = result
+            if result != {k: v for k, v in old.items() if k != "revision"}:
+                result["revision"] = old.get("revision", 0) + 1 if result["at"] == old.get("at") else 1
+                data["nq"] = result
     except Exception as error:
         print("NQ unavailable:", type(error).__name__)

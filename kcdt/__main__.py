@@ -65,7 +65,7 @@ def pack_stocks(data):
             r.pop()
     directory = {k: data[k] for k in DIRECTORY if k in data}
     body = json.dumps({"asof": data["asof"], "built": data.get("built"), "directory": directory,
-                       "k": keys, "r": rows}, ensure_ascii=False, separators=(",", ":"))
+                       "k": keys, "r": rows}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return f"window.KCDT_STOCKS={body};if(window.stocksReady)stocksReady();"
 
 
@@ -91,20 +91,21 @@ def write_page(data):
             row["eq"] = None
             if row.get("g3eb") == "g":
                 row["g3e"] = row["g3eb"] = None
-    (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
     version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "pm_t")}
     version["nq_t"] = (data.get("nq") or {}).get("at")
+    version["nq_rev"] = (data.get("nq") or {}).get("revision", 0)
     feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news")}
-    (OUT / "updates.json").write_text(json.dumps(feed, ensure_ascii=False), encoding="utf-8")
-    (OUT / "version.json").write_text(json.dumps(version), encoding="utf-8")
+    (OUT / "updates.json").write_text(json.dumps(feed, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    (OUT / "version.json").write_text(json.dumps(version, allow_nan=False), encoding="utf-8")
 
 
 def render(data):
     tpl = (pathlib.Path(__file__).parent / "template.html").read_text(encoding="utf-8")
     light = {k: v for k, v in data.items() if k != "stocks" and k not in DIRECTORY}
-    body = tpl.replace("/*DATA*/", json.dumps(light, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c"))
+    body = tpl.replace("/*DATA*/", json.dumps(light, ensure_ascii=False, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c"))
     # fetched while the page itself is still arriving; ?v= so a new build never pairs with yesterday's cached rows
     ver = "".join(c for c in str(data.get("built") or data.get("asof") or "") if c.isalnum())
     if any(k in data for k in DIRECTORY):
@@ -125,25 +126,33 @@ EXCL = {"Consumer Cyclical", "Consumer Defensive", "Basic Materials", "Financial
 
 def pass_kc(s, y=False):
     """KC's default conditions on today's numbers, or yesterday's technicals when y is True."""
-    d50, x50, vol, c = (s.get("pd50"), s.get("px50"), s.get("pvol"), s["c"] / (1 + (s["chg"] or 0) / 100)) if y else \
-        (s["d50"], s["x50"], s["vol"], s["c"])
+    if y:
+        d50, x50, vol = s.get("pd50"), s.get("px50"), s.get("pvol")
+        c = s.get("pc")
+        if "pc" not in s and s.get("chg") is not None and s["chg"] > -100:
+            c = s["c"] / (1 + s["chg"] / 100)
+    else:
+        d50, x50, vol, c = s["d50"], s["x50"], s["vol"], s["c"]
+    above = s.get("pabove50" if y else "above50", d50 is not None and d50 > 0)
     ok = lambda k, f: s.get(k) is not None and f(s[k])
     return (s.get("us") is not False and ok("mcap", lambda v: v >= 0.3) and ok("sq", lambda v: v > 5)
-            and ok("sa", lambda v: v > 0) and ok("inst", lambda v: v > 10) and d50 is not None and d50 > 0 and bool(x50)
-            and ok("beta", lambda v: v > 1) and (vol or 0) > 50000 and c > 20 and s.get("sec") not in EXCL)
+            and ok("sa", lambda v: v > 0) and ok("inst", lambda v: v > 10) and above and bool(x50)
+            and ok("beta", lambda v: v > 1) and (vol or 0) > 50000 and c is not None and c > 20 and s.get("sec") not in EXCL)
 
 
 def snapshot(data):
     """What the page showed today, kept for 歷史日期檢視 (never rebuilt later from newer data)."""
     st = data["stocks"]
     kc = [s for s in st if pass_kc(s)]
-    was = {s["s"] for s in st if s.get("pd50") is not None and pass_kc(s, y=True)}
+    comparable = {s["s"] for s in st if not s.get("fill") and not s.get("prevMissing")
+                  and s.get("vol") is not None and s.get("pvol") is not None and s.get("pd50") is not None}
+    was = {s["s"] for s in st if s["s"] in comparable and pass_kc(s, y=True)}
     row = lambda s: [s["s"], s.get("n"), s["c"], s["chg"], s["rsr"], s["d50"], s["tt"], s["mvp"], s.get("sec"), s.get("edate")]
     return dict(d=data["asof"], built=data.get("built"), hist=data["hist"][-2:], rules=data["rules"],
                 tech=dict(hist=data["tech"]["hist"][-2:], rules=data["tech"]["rules"]) if data.get("tech") else None,
                 breadth=data["breadth"], sectors=data["sectors"], rebound=data.get("rebound"), panic=data.get("panic"),
                 fng={k: (data.get("fng") or {}).get(k) for k in ("score", "rating")},
-                kc=[row(s) for s in sorted(kc, key=lambda s: -s["rsr"])], kc_in=sorted({s["s"] for s in kc} - was),
+                kc=[row(s) for s in sorted(kc, key=lambda s: -(s["rsr"] or 0))], kc_in=sorted(({s["s"] for s in kc} & comparable) - was),
                 kc_out=sorted(was - {s["s"] for s in kc}))
 
 
