@@ -127,10 +127,13 @@ def pass_kc(s, y=False):
     """KC's default conditions on today's numbers, or yesterday's technicals when y is True."""
     d50, x50, vol, c = (s.get("pd50"), s.get("px50"), s.get("pvol"), s["c"] / (1 + (s["chg"] or 0) / 100)) if y else \
         (s["d50"], s["x50"], s["vol"], s["c"])
+    if y and "pc" in s:
+        c = s["pc"]
+    above = s.get("pabove50" if y else "above50", d50 is not None and d50 > 0)
     ok = lambda k, f: s.get(k) is not None and f(s[k])
     return (s.get("us") is not False and ok("mcap", lambda v: v >= 0.3) and ok("sq", lambda v: v > 5)
-            and ok("sa", lambda v: v > 0) and ok("inst", lambda v: v > 10) and d50 is not None and d50 > 0 and bool(x50)
-            and ok("beta", lambda v: v > 1) and (vol or 0) > 50000 and c > 20 and s.get("sec") not in EXCL)
+            and ok("sa", lambda v: v > 0) and ok("inst", lambda v: v > 10) and above and bool(x50)
+            and ok("beta", lambda v: v > 1) and (vol or 0) > 50000 and c is not None and c > 20 and s.get("sec") not in EXCL)
 
 
 def snapshot(data):
@@ -143,7 +146,7 @@ def snapshot(data):
                 tech=dict(hist=data["tech"]["hist"][-2:], rules=data["tech"]["rules"]) if data.get("tech") else None,
                 breadth=data["breadth"], sectors=data["sectors"], rebound=data.get("rebound"), panic=data.get("panic"),
                 fng={k: (data.get("fng") or {}).get(k) for k in ("score", "rating")},
-                kc=[row(s) for s in sorted(kc, key=lambda s: -s["rsr"])], kc_in=sorted({s["s"] for s in kc} - was),
+                kc=[row(s) for s in sorted(kc, key=lambda s: -(s["rsr"] or 0))], kc_in=sorted({s["s"] for s in kc} - was),
                 kc_out=sorted(was - {s["s"] for s in kc}))
 
 

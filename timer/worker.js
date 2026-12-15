@@ -91,6 +91,20 @@ async function delayed(sym, now) {
   return pick((await res.json()).chart.result[0], now);
 }
 
+// Same equity calendar as kcdt/mkt.py (checked by tests/test_audit.py).
+const CLOSED = new Set([
+  "2026-01-01","2026-01-19","2026-02-16","2026-04-03","2026-05-25","2026-06-19","2026-07-03",
+  "2026-09-07","2026-11-26","2026-12-25","2027-01-01","2027-01-18","2027-02-15","2027-03-26",
+  "2027-05-31","2027-06-18","2027-07-05","2027-09-06","2027-11-25","2027-12-24"
+]);
+const SHORT = new Set(["2026-11-27","2026-12-24","2027-11-26"]);
+const nyHour = new Intl.DateTimeFormat("en-GB", {timeZone:"America/New_York", hour:"2-digit",hourCycle:"h23"});
+const dayName = d => new Date(d * 86400000).toISOString().slice(0,10);
+function previousDay(d) {
+  do { --d; } while ([0,6].includes(new Date(d * 86400000).getUTCDay()) || CLOSED.has(dayName(d)));
+  return d;
+}
+
 // The last bar that ended at least DELAY seconds ago, the regular-session close before it, and which session it was in.
 // Exported for the test in tests/test_worker_quotes.mjs.
 export function pick(r, now) {
@@ -100,23 +114,37 @@ export function pick(r, now) {
   let i = ts.length - 1;
   while (i >= 0 && (c[i] == null || end(i) > now - DELAY)) i--;
   if (i < 0) return null;
-  const tz = r.meta.gmtoffset || 0, day = (t) => Math.floor((t + tz) / 86400);
-  // Regular hours are 09:30 to 16:00 New York; Yahoo gives the day's own times in currentTradingPeriod, but for
-  // older days only the clock time is the same, so compare the time of day.
-  const tod = (t) => (((t + tz) % 86400) + 86400) % 86400;
-  const reg = r.meta.currentTradingPeriod && r.meta.currentTradingPeriod.regular;
-  const open = reg ? tod(reg.start) : 34200, close = reg ? tod(reg.end) : 57600;
-  const inReg = (t) => tod(t) >= open && tod(t) < close;
+  // Cache by UTC hour within this response. DST can change between two adjacent sessions.
+  const offsets = new Map();
+  function local(t) {
+    const h = Math.floor(t/3600);
+    if (!offsets.has(h)) offsets.set(h, ((Number(nyHour.format(t*1000))-h%24+12)%24-12)*3600);
+    return t+offsets.get(h);
+  }
+  const day = t => Math.floor(local(t)/86400), tod = t => local(t)%86400;
+  const reg = r.meta?.currentTradingPeriod?.regular;
+  const open = 34200, ends = new Map();
+  function closing(t) {
+    const date = day(t);
+    if (!ends.has(date)) {
+      const end = reg && Number.isFinite(reg.start) && Number.isFinite(reg.end) && day(reg.start)===date ? tod(reg.end) : 57600;
+      ends.set(date, SHORT.has(dayName(date)) ? 46800 : end);
+    }
+    return ends.get(date);
+  }
+  const inReg = t => tod(t)>=open && tod(t)<closing(t);
   const d = day(ts[i]);
   let sess = inReg(ts[i]) ? "reg" : tod(ts[i]) < open ? "pre" : "post";
   // Previous close = last regular-session bar on an earlier day than the price, for pre-market and regular hours;
   // after the close, it is that day's own regular close (so after-hours moves are measured from 16:00).
+  const expected = sess === "post" ? d : previousDay(d);
   let base = null;
   for (let j = i; j >= 0; j--) {
     if (c[j] == null || !inReg(ts[j])) continue;
-    if (sess === "post" ? day(ts[j]) <= d : day(ts[j]) < d) { base = c[j]; break; }
+    if (day(ts[j]) === expected && tod(end(j)) === closing(ts[j])) { base = c[j]; break; }
   }
   return { p: round(c[i]), at: end(i), sess, prev: base == null ? null : round(base),
+    prevDay: base == null ? null : dayName(expected),
     x: dayFigures(r, i, { day, tod, inReg, open, end }) };
 }
 

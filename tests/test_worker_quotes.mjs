@@ -47,3 +47,18 @@ console.log("worker quotes: unfinished bar checks passed");
   assert.equal(x.vol, 78 * 200); assert.equal(x.rv, 2);
   console.log("worker quotes: day figure checks passed");
 }
+
+const utc = t => Date.parse("2026-"+t+"Z") / 1000;
+const testBars = (stamps,prices) => ({
+  timestamp:stamps.map(utc), meta:{gmtoffset:-18000},
+  indicators:{quote:[{close:prices,volume:prices.map(()=>100)}]}
+});
+for(const [prior,after,today,day] of [
+  ["10-30T19:55","10-30T20:55","11-02T13:00","2026-10-30"],
+  ["11-27T17:55","11-27T20:55","11-30T13:00","2026-11-27"]]){
+  const out=pick(testBars([prior,after,today],[100,105,110]),utc(today)+3600);
+  assert.equal(out.prev,100);
+  assert.equal(out.prevDay,day);
+  assert.equal(pick(testBars([after,today],[105,110]),utc(today)+3600).prev,null);
+}
+assert.equal(pick(testBars(["11-27T17:55","11-27T18:10"],[100,104]),utc("11-27T19:00")).prevDay,"2026-11-27");

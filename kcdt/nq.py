@@ -14,7 +14,8 @@ def snapshot(bars, now):
     midnight = pd.Timestamp(day, tz=NY)
     prev = adjacent_session(day, -1)
     prior = pd.Timestamp(prev, tz=NY)
-    start = (midnight - pd.DateOffset(days=1)) + pd.Timedelta(hours=18)
+    evening = midnight.date() - pd.Timedelta(days=1)
+    start = pd.Timestamp(f"{evening} 18:00", tz=NY)
     cutoff = (now - pd.Timedelta(minutes=15)).floor("5min")
     if cutoff <= start:
         return None

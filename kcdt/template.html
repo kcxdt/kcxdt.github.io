@@ -1378,7 +1378,15 @@ const lHM=t=>new Date(t*1000).toLocaleTimeString('en-GB',{timeZone:'America/New_
 // % change is measured from the site's own official close when it is the right day (Yahoo's last 5-minute bar is not
 // the closing-auction price, so the Worker's "prev" can be a few cents off); the Worker's "prev" is the fallback.
 const lDay=t=>new Date(t*1000).toLocaleDateString('en-CA',{timeZone:'America/New_York'});
+function quoteBaseDay(d,sess){
+  if(sess==='post') return d;
+  const prior=new Date(d+'T12:00Z');
+  do{ prior.setUTCDate(prior.getUTCDate()-1) }while(!pmSession(prior.toISOString().slice(0,10)));
+  return prior.toISOString().slice(0,10);
+}
 function lBase(q, t){ const s=typeof BY!=='undefined'&&BY[t], d=lDay(q.at), asof=typeof D!=='undefined'&&D.asof;
+  const expected=quoteBaseDay(d,q.sess);
+  if(q.prevDay!==expected||!Number.isFinite(q.prev)||q.prev<=0) q={...q,prev:null};
   const r=!s && typeof D!=='undefined' && D.listings?.[t];
   if(r){
     if(r.expected || !(r.c>0) || r.day!==asof || !d || !(q.p>0)) return null;
@@ -1388,7 +1396,7 @@ function lBase(q, t){ const s=typeof BY!=='undefined'&&BY[t], d=lDay(q.at), asof
     if(q.prev>0?Math.abs(q.prev/r.c-1)>=.02:q.p/r.c>1.5||q.p/r.c<2/3) return null;
     return r.c;
   }
-  if(s?.c && !s.fill && ((q.sess==='post' && asof===d) || (q.sess!=='post' && asof<d && (new Date(d)-new Date(asof))/864e5<=4))){
+  if(s?.c && !s.fill && asof===expected){
     const raw=s.sessionClose;
     if(raw && q.prev>0 && Math.abs(q.prev/raw-1)<.02) return raw;
     if(q.prev>0 && (q.prev/s.c>1.5 || q.prev/s.c<2/3)) return null;
@@ -1897,7 +1905,7 @@ function loadYKC(){ if(ykcAsked) return; ykcAsked=true;
     if(drawn.overview) DRAW.overview(); if(drawn.ideas) drawChanges() }).catch(()=>{}) }
 function kcMoves(){
   const M={cin:[],cout:[],din:[],dout:[]}; if(!READY) return M;
-  S.forEach(s=>{ const k=kcFlip(s), now=passKC(s);
+  S.forEach(s=>{ if(s.fill||s.vol==null||s.prevMissing) return; const k=kcFlip(s), now=passKC(s);
     if(k) (k.in?M.cin:M.cout).push(s);
     else if(YKC){ if(now&&!YKC.has(s.s)) M.din.push(s); else if(!now&&YKC.has(s.s)) M.dout.push(s) } });
   Object.values(M).forEach(l=>l.sort((a,b)=>(b.rsr||0)-(a.rsr||0)));
@@ -1909,7 +1917,7 @@ const FNGZ=v=>v<25?0:v<45?1:v<=55?2:v<=75?3:4, FNGN=['極度恐懼','恐懼','�
 function ovDelta(dp){
   const R=[], nw=t=>`<span class="nw">${t}</span>`, pp=d=>d===0?'同昨日一樣':`較昨日${d>0?'多':'少'} ${Math.abs(d)} 個百分點`;
   const T=[{n:'大市',hist:D.hist}].concat(D.tech?[{n:'科技股',hist:D.tech.hist}]:[]);
-  T.forEach(t=>{const h=t.hist,d=P100(h[h.length-1].score)-P100(h[h.length-2].score);
+  T.forEach(t=>{const h=t.hist; if(h.at(-1)?.score==null||h.at(-2)?.score==null) return; const d=P100(h.at(-1).score)-P100(h.at(-2).score);
     R.push({k:t.n,hot:d!==0,v:d?`風險分${d>0?'升':'跌'} ${Math.abs(d)} 分`:'風險分同前一日一樣'})});
   if(READY){
     const M=kcMoves(), tks=l=>l.slice(0,4).map(tk).join(' ')+(l.length>4?` ${nw(`等 ${l.length} 隻`)}`:'');
@@ -1960,9 +1968,9 @@ let ovSecK='d1';
 DRAW.overview = () => {
   loadYKC();
   const T=[['大市',D.hist]]; if(D.tech) T.push(['科技股',D.tech.hist]);
-  const Z=T.map(([n,H])=>{const b=H[H.length-1], a=H[H.length-2]; return {n, s:b.score, p:P100(b.score), d:P100(b.score)-P100(a.score), z:zoneOf(b.score)}});
+  const Z=T.filter(([,H])=>H.at(-1)?.score!=null).map(([n,H])=>{const b=H[H.length-1], a=H[H.length-2]; return {n, s:b.score, p:P100(b.score), d:a?.score==null?null:P100(b.score)-P100(a.score), z:zoneOf(b.score)}});
   const lvl=z=>z.s<=4?0:z.s<=9?1:2, top=Math.max(...Z.map(lvl)), hot=Z.filter(z=>lvl(z)===top).map(z=>z.n).join('同');
-  const head = top===0 ? '大市同科技股都喺低風險' : `${hot}${top===2?'喺高風險區':'喺警戒區'}`;
+  const head = Z.length!==2?'部分風險指標待更新':top===0 ? '大市同科技股都喺低風險' : `${hot}${top===2?'喺高風險區':'喺警戒區'}`;
   const bn=D.breadth.ndx, n50=ndx50(), H=D.hist, h0=H[H.length-2], dp=h0&&h0.n50!=null?Math.round((n50-h0.n50)*10)/10:null;
   // 下一件大事: today's (Hong Kong date) most important key event, then how many others today; else the next one
   const now=Date.now(), hkD=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Hong_Kong'}), hkToday=hkD(now);
@@ -1997,7 +2005,7 @@ DRAW.overview = () => {
       <article class="ov-card"><div class="ov-lab">趨勢風險 <small>規則分數，唔係跌市機率</small></div><h3>${head}</h3>
         ${Z.map(z=>`<div class="ov-risk"><span>${z.n}</span><strong class="num">${z.p}<small> /100</small></strong><span class="ov-track"><b style="width:${z.p}%;background:var(${z.z[1]})"></b></span><span class="pill p${lvl(z)}">${z.z[0]}</span></div>`).join('')}
         <p class="explain">${EXP_RISK}</p>
-        <div class="ov-foot"><span>${Z.map(z=>`${z.n}${z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">睇大市 →</a></div></article>
+        <div class="ov-foot"><span>${Z.map(z=>`${z.n}${z.d==null?'未有比較數據':z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">睇大市 →</a></div></article>
       <article class="ov-card"><div class="ov-lab">市場參與度 <small>Nasdaq-100</small></div><div class="ov-num num">${n50.toFixed(1)}<small>%</small></div><p>企喺 50 日線上嘅股票</p><p class="explain">${EXP_B50(bn)}</p>
         <span class="ov-track big"><b style="width:${n50}%"></b></span>
         <div class="ov-foot"><span class="num">${bn.a50} ／ ${bn.n} 隻${dp==null?'':` · ${dp===0?'同昨日一樣':`較昨日${dp>0?'多':'少'} ${Math.abs(dp)} 個百分點`}`}</span><a href="#market">市場寬度 →</a></div></article>
@@ -2027,7 +2035,7 @@ DRAW.overview = () => {
 DRAW.close = () => {
   const T=[{n:'大市',hist:D.hist}]; if(D.tech) T.push({n:'科技股',hist:D.tech.hist});
   const lvl=s=>s<=4?0:s<=9?1:2;
-  const Z=T.map(t=>{const H=t.hist, b=H[H.length-1], a=H[H.length-2]; return {t, p:P100(b.score), d:P100(b.score)-P100(a.score), z:zoneOf(b.score), l:lvl(b.score)}});
+  const Z=T.filter(t=>t.hist.at(-1)?.score!=null).map(t=>{const H=t.hist, b=H[H.length-1], a=H[H.length-2]; return {t, p:P100(b.score), d:a?.score==null?null:P100(b.score)-P100(a.score), z:zoneOf(b.score), l:lvl(b.score)}});
 
   const B=D.breadth.usa||D.breadth.all, bn=D.breadth.ndx, n50=ndx50(), pc=(x,n)=>n?(x/n*100).toFixed(1):'—';
   const SE=[...(D.sectors||[])].filter(x=>x.d1!=null).sort((a,b)=>b.d1-a.d1), mx=Math.max(...SE.map(x=>Math.abs(x.d1)),0.01);
@@ -2041,7 +2049,7 @@ DRAW.close = () => {
       <article class="ov-card"><div class="ov-lab">趨勢風險 <small>規則分數，唔係跌市機率</small></div>
         ${Z.map(z=>`<div class="ov-risk"><span>${z.t.n}</span><strong class="num">${z.p}<small> /100</small></strong><span class="ov-track"><b style="width:${z.p}%;background:var(${z.z[1]})"></b></span><span class="pill p${z.l}">${z.z[0]}</span></div>`).join('')}
         <p class="explain">${EXP_RISK}</p>
-        <div class="ov-foot"><span>${Z.map(z=>`${z.t.n}${z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">睇大市 →</a></div></article>
+        <div class="ov-foot"><span>${Z.map(z=>`${z.t.n}${z.d==null?'未有比較數據':z.d===0?'同前一日一樣':`較前一日${z.d>0?'升':'跌'} ${Math.abs(z.d)} 分`}`).join(' · ')}</span><a href="#market">睇大市 →</a></div></article>
       <article class="ov-card"><div class="ov-lab">市場寬度 <small>${D.breadth.usa?'全美股':'指數成份股'} ${nfmt(B.n)} 隻</small></div>
         <div class="ov-num num"><span class="up">${nfmt(B.adv)}</span><small> 升 ／ </small><span class="down">${nfmt(B.dec)}</span><small> 跌</small></div>
         <p>企 50 日線上 ${pc(B.a50,B.n)}% · 企 200 日線上 ${pc(B.a200,B.n)}%<br>52 週新高 ${nfmt(B.nh)} 隻 · 新低 ${nfmt(B.nl)} 隻</p><p class="explain">市場寬度 = 幾多股票升、幾多跌，同幾多收市高過自己 50／200 日平均價；越多 = 升市越多股票參與。</p>
@@ -2066,9 +2074,11 @@ DRAW.close = () => {
 DRAW.market = () => {
   const T = {spx:{key:'spx',n:'大市風險分',sub:'S&P 500',hist:D.hist}};
   if(D.tech) T.ndx={key:'ndx',n:'科技股風險分',sub:'Nasdaq-100',hist:D.tech.hist};
-  $('thermo').innerHTML = Object.values(T).map(t=>{const H=t.hist, last=H[H.length-1], prev=H[H.length-2], [zn]=zoneOf(last.score), d=P100(last.score)-P100(prev.score);
+  $('thermo').innerHTML = Object.values(T).map(t=>{const H=t.hist, last=H[H.length-1], prev=H[H.length-2];
+    if(last?.score==null) return '<div class="panel temp1">'+t.n+' · 待更新</div>';
+    const [zn]=zoneOf(last.score), d=prev?.score==null?null:P100(last.score)-P100(prev.score);
     return `<div class="panel temp1"><div class="row"><div><b>${t.n}</b><div class="muted small">${t.sub}</div></div><span class="pill p${last.score<=4?0:last.score<=9?1:2}">${zn}</span></div>
-      <div class="score"><b class="num">${P100(last.score)}</b><span>/ 100</span><span class="small">${d===0?'同前一日一樣':`較前一日${d>0?'升':'跌'} ${Math.abs(d)}`}</span></div>
+      <div class="score"><b class="num">${P100(last.score)}</b><span>/ 100</span><span class="small">${d==null?'':d===0?'同前一日一樣':`較前一日${d>0?'升':'跌'} ${Math.abs(d)}`}</span></div>
       <div class="scale"><i style="left:${last.score/16*100}%"></i></div>
       <div class="scalelab"><span>0</span><span>31 警戒</span><span>63 高風險</span><span>100</span></div>
       </div>`}).join('');
@@ -2085,7 +2095,7 @@ DRAW.market = () => {
     const y=v=>Tp+(Hh-Tp-B)*(1-v/16);
     const g=el('g',{class:'grid'},svg);
     [0,5,10,16].forEach(v=>{el('line',{x1:L,x2:W-R,y1:y(v),y2:y(v)},g);el('text',{x:L-6,y:y(v)+4,'text-anchor':'end'},svg).textContent=P100(v)});
-    H.forEach((h,i)=>{const hgt=Math.max(2,y(0)-y(h.score));const r=el('rect',{x:L+i*bw+1,y:y(0)-hgt,width:Math.max(1,bw-2),height:hgt,rx:1.5,fill:`var(${zoneOf(h.score)[1]})`},svg);el('title',{},r).textContent=`${h.d}：${P100(h.score)} 分`});
+    H.forEach((h,i)=>{if(h.score==null) return; const hgt=Math.max(2,y(0)-y(h.score));const r=el('rect',{x:L+i*bw+1,y:y(0)-hgt,width:Math.max(1,bw-2),height:hgt,rx:1.5,fill:`var(${zoneOf(h.score)[1]})`},svg);el('title',{},r).textContent=`${h.d}：${P100(h.score)} 分`});
     [0,Math.floor(n/3),Math.floor(2*n/3),n-1].forEach(i=>el('text',{x:L+i*bw+bw/2,y:Hh-8,'text-anchor':i===n-1?'end':i===0?'start':'middle'},svg).textContent=H[i].d);
 
   };
@@ -2147,8 +2157,8 @@ const holWhen = e => `${e.d.slice(5)}${wdZh(e.d)}全日`;
 function brief(T){ brief.T=T;  // drawn again when the stock rows arrive (the earnings lines need them)
   const L=[], M=[], pp=(a,b)=>{const d=Math.round((b-a)*10)/10; return d===0?'同上一個交易日一樣':`較上一個交易日${d>0?'多':'少'} ${Math.abs(d)} 個百分點`};
 
-  L.push('<b>風險分</b>：'+Object.values(T).map(t=>{const H=t.hist, b=H[H.length-1], a=H[H.length-2], d=P100(b.score)-P100(a.score);
-    return `${t.n.replace('風險分','')} ${P100(b.score)} ${zoneOf(b.score)[0]}（${d===0?'不變':`${d>0?'升':'跌'} ${Math.abs(d)} 分`}）`}).join('；')
+  L.push('<b>風險分</b>：'+Object.values(T).map(t=>{const H=t.hist, b=H[H.length-1], a=H[H.length-2]; if(b?.score==null) return t.n+'待更新'; const d=a?.score==null?null:P100(b.score)-P100(a.score);
+    return `${t.n.replace('風險分','')} ${P100(b.score)} ${zoneOf(b.score)[0]}（${d==null?'未有比較數據':d===0?'不變':`${d>0?'升':'跌'} ${Math.abs(d)} 分`}）`}).join('；')
     +'。');
   const H=D.hist, h1=H[H.length-1], h0=H[H.length-2];
   const SE=[...D.sectors].filter(x=>x.d1!=null).sort((a,b)=>b.d1-a.d1);
@@ -2176,7 +2186,7 @@ const wdZh = d => `（星期${'日一二三四五六'[new Date(d+'T12:00:00Z').g
 const dayRel = d => { const t=ymd(nyNow()), n=edDay(1); return d===t?'今日 ':d===n?'明日 ':'' };
 // Nasdaq-100 above the 50-day line, the one number the summary, the bars and the checks all use
 const ndx50 = () => { const b=D.breadth.ndx; return b.n?b.a50/b.n*100:0 };
-const nextTradingDay=()=>{ const t0=ymd(nyNow()); let k=1, t1=edDay(1); while([0,6].includes(new Date(t1+'T12:00:00Z').getUTCDay())) t1=edDay(++k); return [t0,t1,k] };
+const nextTradingDay=()=>{ const t0=ymd(nyNow()); let k=1, t1=edDay(1); while(!pmSession(t1)) t1=edDay(++k); return [t0,t1,k] };
 function briefWatch(){ const e=$('wl-alert'); if(!e) return;
   const [t0,t1,k]=nextTradingDay();
   const items=[];
@@ -2243,7 +2253,7 @@ function heat(){
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
   const fits=(node,w,h)=>{const b=node.getBBox(); return b.width+8<=w && b.height+2<=h};
   const  rows=S.filter(s=>s.ndx), withCap=rows.filter(s=>s.mcap);
-  const useCap=withCap.length>=rows.length*0.8, list=(useCap?withCap:rows).map(s=>({...s,v:useCap?s.mcap:(s.av*s.c)}));
+  const useCap=withCap.length>=rows.length*0.8, list=(useCap?withCap:rows.filter(s=>s.av>0)).map(s=>({...s,v:useCap?s.mcap:(s.av*s.c)}));
   const groups={}; list.forEach(s=>{(groups[s.sec]=groups[s.sec]||[]).push(s)});
   const gl=Object.entries(groups).map(([k,v])=>({k,v:v.reduce((a,b)=>a+b.v,0),items:v.sort((a,b)=>b.v-a.v)})).sort((a,b)=>b.v-a.v);
   const span=heatK==='chg'?3:heatK==='r5'?6:12;
@@ -2284,21 +2294,22 @@ function heat(){
 }
 // ---------- 今日有咩變咗 ----------
 // Yesterday's version of a stock (technical fields only; fundamentals don't change day to day)
-const yest = s => s.pd50==null?null:{...s, c:s.chg!=null?s.c/(1+s.chg/100):s.c, d50:s.pd50, d200:s.pd200, x50:s.px50, vol:s.pvol, rsr:s.prsr};
+const aboveMA=(s,k,prev=false)=>s[(prev?'p':'')+'above'+k]??(s[(prev?'p':'')+'d'+k]>0);
+const yest = s => s.pd50==null||s.prevMissing?null:{...s, c:s.pc??(s.chg!=null&&s.chg>-100?s.c/(1+s.chg/100):null), above50:aboveMA(s,50,true), above200:aboveMA(s,200,true), d50:s.pd50, d200:s.pd200, x50:s.px50, vol:s.pvol, rsr:s.prsr};
 const KCWHY={p50:['收市重新企上 50 日線','收市跌穿 50 日線'], x50:['50 日線升穿 200 日線','50 日線跌穿 200 日線'],
   vol:['成交量回升到 5 萬股以上','成交量跌到 5 萬股以下'], px:['股價升穿 20 美元','股價跌穿 20 美元']};
-function kcFlip(s){ const y=yest(s); if(!y) return null; const a=passKC(y), b=passKC(s); if(a===b) return null;
+function kcFlip(s){ const y=yest(s); if(!y||s.fill||s.vol==null||y.vol==null) return null; const a=passKC(y), b=passKC(s); if(a===b) return null;
   return {in:b, why:FA.filter(x=>x[2](y)!==x[2](s)).map(x=>(KCWHY[x[0]]||[`符合「${x[1]}」`,`唔再符合「${x[1]}」`])[b?0:1])} }
 function stockChanges(s){
   const out=[], k=kcFlip(s), vx=s.rvol>=1.5?`，成交係平均 ${f(s.rvol,1)} 倍`:'';
   if(k) out.push({g:k.in?'in':'out', txt:(k.in?'今日新入選：':'今日跌出：')+k.why.join('、')});
-  if(s.pd50!=null){
-    if(s.pd50<=0&&s.d50>0) out.push({g:'up', txt:`收市升穿 50 日線（高過 ${f(s.d50,1)}%${vx}）`});
-    if(s.pd50>0&&s.d50<=0) out.push({g:'dn', txt:`收市跌穿 50 日線（低過 ${f(-s.d50,1)}%${vx}）`});
-    if(s.pd200<=0&&s.d200>0) out.push({g:'up', txt:`收市升穿 200 日線（高過 ${f(s.d200,1)}%${vx}）`});
-    if(s.pd200>0&&s.d200<=0) out.push({g:'dn', txt:`收市跌穿 200 日線（低過 ${f(-s.d200,1)}%${vx}）`});
+  if(s.pd50!=null&&!s.fill&&!s.prevMissing){
+    if(!aboveMA(s,50,true)&&aboveMA(s,50)) out.push({g:'up', txt:`收市升穿 50 日線（高過 ${f(s.d50,1)}%${vx}）`});
+    if(aboveMA(s,50,true)&&!aboveMA(s,50)) out.push({g:'dn', txt:`收市跌穿 50 日線（低過 ${f(-s.d50,1)}%${vx}）`});
+    if(!aboveMA(s,200,true)&&aboveMA(s,200)) out.push({g:'up', txt:`收市升穿 200 日線（高過 ${f(s.d200,1)}%${vx}）`});
+    if(aboveMA(s,200,true)&&!aboveMA(s,200)) out.push({g:'dn', txt:`收市跌穿 200 日線（低過 ${f(-s.d200,1)}%${vx}）`});
   }
-  if(s.prsr!=null && Math.abs(s.rsr-s.prsr)>=10) out.push({g:'rs', d:s.rsr-s.prsr, txt:`RS 由 ${s.prsr} ${s.rsr>s.prsr?'升':'跌'}到 ${s.rsr}`});
+  if(s.rsr!=null && s.prsr!=null && Math.abs(s.rsr-s.prsr)>=10) out.push({g:'rs', d:s.rsr-s.prsr, txt:`RS 由 ${s.prsr} ${s.rsr>s.prsr?'升':'跌'}到 ${s.rsr}`});
   return out;
 }
 let chgScope='kc';
@@ -2333,7 +2344,7 @@ DRAW.ideas = () => {
   $('sigR').innerHTML =
     sigRows('跌幅最大', topN(S,'chg',1), ()=>'跌幅榜') +
     sigRows('創 52 週新低（按跌幅）', topN(S.filter(s=>s.nl),'chg',1), ()=>'新低') +
-    sigRows('Nasdaq-100 RS 最強', topN(S.filter(s=>s.ndx),'rsr'), s=>`RS ${s.rsr}`) +
+    sigRows('Nasdaq-100 RS 最強', topN(S.filter(s=>s.ndx&&s.rsr!=null),'rsr'), s=>`RS ${s.rsr}`) +
     sigRows('MVP 中 2 項（按 15 日升幅）', topN(S.filter(s=>s.mvp===2),'mvpp'), s=>`${s.mvpm} 日升 · 量 ${sgn(s.mvpv,0)}%`);
 };
 
@@ -2345,7 +2356,7 @@ const FA=[ // KC's finviz set, on by default
   ['sq','營收增長（季，按年）> 5%',s=>s.sq!=null&&s.sq>5],
   ['sa','營收增長（上財年）> 0',s=>s.sa!=null&&s.sa>0],
   ['inst','機構持股 > 10%',s=>s.inst!=null&&s.inst>10],
-  ['p50','股價企 50 日線上',s=>s.d50>0],
+  ['p50','股價企 50 日線上',s=>aboveMA(s,50)],
   ['x50','50 日線高過 200 日線',s=>s.x50],
   ['beta','Beta > 1',s=>s.beta!=null&&s.beta>1],
   ['vol','成交量 > 5 萬',s=>s.vol>50000],
@@ -2410,7 +2421,7 @@ const COLS=[
   ['ind','細分行業',1,s=>`<td class="small nowrap">${s.ind?`<button class="linkbtn indf" data-ind="${esc(s.ind)}" title="只睇呢個細分行業">${esc(s.ind)}</button>`:'<span class="muted">未知</span>'}</td>`,indTxt,'Industry（Yahoo Finance）；撳行業名就只睇呢個行業'],
   ['c','收市',1,s=>tdn(s.c,2),s=>s.c],
   ['chg','今日 %',1,s=>pcell(s.chg,2),s=>s.chg],
-  ['rsr','RS',1,s=>`<td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr}</span></td>`,s=>s.rsr,'相對強度排名 1–99，計法見下面「指標計法說明」'],
+  ['rsr','RS',1,s=>`<td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span></td>`,s=>s.rsr,'相對強度排名 1–99，計法見下面「指標計法說明」'],
   ['r21','1 個月 %',0,s=>pcell(s.r21),s=>s.r21],
   ['r63','3 個月 %',1,s=>pcell(s.r63),s=>s.r63],
   ['r126','6 個月 %',0,s=>pcell(s.r126),s=>s.r126],
@@ -2963,7 +2974,7 @@ function drawWatch(){
     return `<tr><td class="frz wltk"><span style="white-space:nowrap">${star(s.s)}${tk(s)}${staleTag(s)}${fillTag(s)}</span><div class="muted small" style="line-height:1.25" title="${esc(s.n||'')}">${esc(shortN(s.n))}</div></td>
       ${many?`<td>${wlLs(r).map(id=>`<span class="wltag">${esc(WLISTS.find(l=>l.id===id).n)}</span>`).join('')}</td>`:''}
       <td><select data-st="${s.s}" aria-label="${s.s} 狀態">${Object.entries(WST).map(([k,l])=>`<option value="${k}"${k===r.st?' selected':''}>${l}</option>`).join('')}</select></td>
-      <td class="r num">${f(s.sessionClose??s.c)}${s.sessionClose?`<div class="muted small">拆股調整 ${f(s.c)}</div>`:''}</td>${pcell(s.chg,2)}<td class="r num lv" ${s.expected?'':`data-live="${s.s}"`}>${s.expected?'待上市':liveCell(s.s)}</td><td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span>${s.prsr!=null&&s.prsr!==s.rsr?` <span class="muted small">${s.rsr>s.prsr?'▲':'▼'}${Math.abs(s.rsr-s.prsr)}</span>`:''}</td>
+      <td class="r num">${f(s.sessionClose??s.c)}${s.sessionClose?`<div class="muted small">拆股調整 ${f(s.c)}</div>`:''}</td>${pcell(s.chg,2)}<td class="r num lv" ${s.expected?'':`data-live="${s.s}"`}>${s.expected?'待上市':liveCell(s.s)}</td><td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span>${s.rsr!=null&&s.prsr!=null&&s.prsr!==s.rsr?` <span class="muted small">${s.rsr>s.prsr?'▲':'▼'}${Math.abs(s.rsr-s.prsr)}</span>`:''}</td>
       ${pcell(s.d50)}<td>${s.tt==null?'—':ttbar(s.tt)}</td><td>${BY[s.s]&&passKC(s)?'<span class="yes">✓ 符合</span>':'<span class="muted">—</span>'}</td>
       <td class="num small" style="white-space:nowrap">${earningsCell(s)}</td>
       <td class="small">${ch.map(c=>c.txt).join('<br>')||'<span class="muted">—</span>'}</td>
@@ -3062,7 +3073,7 @@ function pmLines(b){
       .concat((b.earn_next||[]).filter(e=>WL.has(e.s)).map(e=>`${e.s} ${pmNextLbl(b)}${ETIME[e.tm]||''}出業績`)),
     wm=w.map(t=>[t,(b.movers||{})[t]]).filter(([t,m])=>m&&Math.abs(m.pct)>=3).map(([t,m])=>`${t} ${m.when==='pre'?'盤前':'盤後'} ${sgn(m.pct,1)}%`);
   if(we.length||wm.length) L.push(`<b>自選</b>：${we.concat(wm).slice(0,5).join('；')}。`);
-  if(b.score&&b.score.length) L.push(`<b>風險分</b>（${b.asof} 收市）：大市 ${b.score[0]}${b.score[1]!=null?`、科技 ${b.score[1]}`:''}／100，規則分數，唔係跌市機率。`);
+  if(b.score?.[0]!=null) L.push(`<b>風險分</b>（${b.asof} 收市）：大市 ${b.score[0]}${b.score[1]!=null?`、科技 ${b.score[1]}`:''}／100，規則分數，唔係跌市機率。`);
   return L;
 }
 const pmCard = (title, tag, big, sub, link, linkTxt) => `<div class="panel card"><div class="hd"><span>${title}</span>${tag?`<span class="tagchip">${tag}</span>`:''}</div><div class="big">${big}</div><div class="sub">${sub}</div>${link?`<a href="${link}" target="_blank" rel="noopener">${linkTxt} ↗</a>`:''}</div>`;
@@ -3199,7 +3210,8 @@ const HXC = {};  // snapshots already read: day -> data
 async function hxGet(d){ if(!HXC[d]) HXC[d]=fetch(`h/${d}.json`).then(r=>{ if(!r.ok) throw new Error(r.status); return r.json() }).catch(e=>{ delete HXC[d]; throw e }); return HXC[d] }
 let HXWANT = null;  // the day to open on the 歷史 page (返回 10-29 快照 from a stock page)
 function hxRisk(n, hist){
-  const b=hist[hist.length-1], a=hist[hist.length-2], d=a?P100(b.score)-P100(a.score):null;
+  const b=hist[hist.length-1], a=hist[hist.length-2], d=a?.score!=null&&b?.score!=null?P100(b.score)-P100(a.score):null;
+  if(b?.score==null) return '<div class="panel"><h3>'+n+' · 待更新</h3></div>';
   return `<div class="panel"><h3>${n}：<span class="num">${P100(b.score)}</span>／100 ${zpill(b.score)} <span class="muted small">${d==null?'':d===0?'較前一日不變':`較前一日${d>0?'升':'跌'} ${Math.abs(d)} 分`}</span></h3>
 </div>`;
 }
@@ -3358,9 +3370,9 @@ DRAW.about = () => {
 // ---------- 業績日曆 ----------
 const WD='日一二三四五六';
 const ETIME={bmo:'盤前',amc:'盤後'}, ETORD={bmo:0,amc:1};
-// Has the expected time passed? (before the open = from 09:30 NY, after the close = from 16:00 NY, time unknown = from 20:00)
+// Has the expected time passed? (before the open = from 09:30 NY, after the close = from the day's equity close, time unknown = from 20:00)
 const eDone = s => { if(s.edts) return Date.now() >= s.edts*1000; const n=nyNow(), t=ymd(n); if((s.edend||s.edate)<t) return true; if(s.edend && s.edend>=t) return false; if(s.edate>t) return false;
-  const m=n.getHours()*60+n.getMinutes(); return m >= (s.etime==='bmo'?570:s.etime==='amc'?960:1200) };
+  const m=n.getHours()*60+n.getMinutes(); return m >= (s.etime==='bmo'?570:s.etime==='amc'?((D.earlyCloses||[]).includes(t)?780:960):1200) };
 const eNext = s => !!s.edate && (!s.erep || s.edate>s.erep) && !eDone(s);
 const eLast = s => s.erep || null;
 const eWas = s => { if(eNext(s)) return null; const d=s.edate||s.eold; return d && !(s.erep && s.erep>=d) ? d : null };
@@ -3384,7 +3396,7 @@ function earnings(){
   const days={}; rows.forEach(s=>(days[s.edate]=days[s.edate]||[]).push(s));
   $('earnlist').innerHTML = Object.keys(days).sort().map(d=>{
     const dd=new Date(d+'T12:00:00'), list=days[d].sort((a,b)=>((ETORD[a.etime]??2)-(ETORD[b.etime]??2))||cap(b)-cap(a));
-    return `<div class="panel eday"><h3><span class="num">${d.slice(5)}</span><span class="muted small">星期${WD[dd.getDay()]} · ${list.length} 隻</span></h3><div class="tablewrap"><table class="cen" data-sort="earn"><thead><tr><th class="frz">代號</th><th data-first="1">時間</th><th>公司</th><th class="r">收市</th><th class="r">RS</th><th>趨勢</th><th class="r">營收增長 %</th><th class="r" title="GAAP，最近一季對去年同季">EPS 增長 %</th><th class="r">市值 (億)</th></tr></thead><tbody>${list.map(s=>`<tr><td class="frz">${tk(s)}</td><td class="small" style="white-space:nowrap" data-v="${ETORD[s.etime]??2}">${s.edend?`預計 ${s.edate.slice(5)} 至 ${s.edend.slice(5)}`:ETIME[s.etime]||'<span class="muted">時段待定</span>'}<br><span class="muted">${s.econf?'已排期':'預計'}</span></td><td class="small cname" title="${esc(s.n||'')}">${esc(shortN(s.n))}</td><td class="r num">${f(s.c)}</td><td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr}</span></td><td>${ttbar(s.tt)}</td>${pcell(s.sq)}${epsCell(s)}<td class="r num">${cap(s)?f(cap(s)*10,0):'—'}</td></tr>`).join('')}</tbody></table></div></div>`;
+    return `<div class="panel eday"><h3><span class="num">${d.slice(5)}</span><span class="muted small">星期${WD[dd.getDay()]} · ${list.length} 隻</span></h3><div class="tablewrap"><table class="cen" data-sort="earn"><thead><tr><th class="frz">代號</th><th data-first="1">時間</th><th>公司</th><th class="r">收市</th><th class="r">RS</th><th>趨勢</th><th class="r">營收增長 %</th><th class="r" title="GAAP，最近一季對去年同季">EPS 增長 %</th><th class="r">市值 (億)</th></tr></thead><tbody>${list.map(s=>`<tr><td class="frz">${tk(s)}</td><td class="small" style="white-space:nowrap" data-v="${ETORD[s.etime]??2}">${s.edend?`預計 ${s.edate.slice(5)} 至 ${s.edend.slice(5)}`:ETIME[s.etime]||'<span class="muted">時段待定</span>'}<br><span class="muted">${s.econf?'已排期':'預計'}</span></td><td class="small cname" title="${esc(s.n||'')}">${esc(shortN(s.n))}</td><td class="r num">${f(s.c)}</td><td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span></td><td>${ttbar(s.tt)}</td>${pcell(s.sq)}${epsCell(s)}<td class="r num">${cap(s)?f(cap(s)*10,0):'—'}</td></tr>`).join('')}</tbody></table></div></div>`;
   }).join('') || '<div class="panel muted">未來兩星期冇呢組股票出業績。</div>';
   sortApply('earn');
 }
@@ -4157,14 +4169,14 @@ function stat(label, value, cls=''){return `<div${cls?` class="${cls}"`:''}><spa
 // 同業: other stocks in the same 細分行業 (Yahoo industry), biggest first
 let PEER_ALL=false;
 function drawPeers(s){ const box=$('s-peers');
-  const P=s.ind?S.filter(x=>x.ind===s.ind).sort((a,b)=>(b.mcap||0)-(a.mcap||0)||b.rsr-a.rsr):[];
+  const P=s.ind?S.filter(x=>x.ind===s.ind).sort((a,b)=>(b.mcap||0)-(a.mcap||0)||(b.rsr??0)-(a.rsr??0)):[];
   box.hidden=P.length<2; if(box.hidden) return;
   const L=PEER_ALL?P:P.slice(0,10); if(!PEER_ALL&&!L.includes(s)) L.push(s);
   box.innerHTML=`<div class="sechead"><h3 id="h-peers">同業 <span class="muted small">${esc(s.ind)} · ${P.length} 隻 · 按市值排</span></h3>
       <button class="tog" id="peer-scr" type="button">喺選股器篩選呢個行業</button></div>
     <div class="tablewrap"><table class="cen" data-sort="peer"><thead><tr><th class="frz">代號</th><th class="r">收市</th><th class="r">今日 %</th><th class="r">RS</th><th class="r">3 個月 %</th><th class="r" title="GAAP，最近一季按年">EPS 增長 %</th><th class="r">市值 (億)</th><th>趨勢</th></tr></thead>
     <tbody>${L.map(x=>`<tr${x===s?' class="me"':''}><td class="frz"><span style="white-space:nowrap">${star(x.s)}${tk(x)}${staleTag(x)}${fillTag(x)}</span><div class="muted small" title="${esc(x.n||'')}">${esc(shortN(x.n))}</div></td>
-      <td class="r num">${f(x.c)}</td>${pcell(x.chg,2)}<td class="r"><span class="rs" style="color:${rsColor(x.rsr)}">${x.rsr}</span></td>${pcell(x.r63)}${epsCell(x)}<td class="r num">${x.mcap!=null?f(x.mcap*10,0):'—'}</td><td>${ttbar(x.tt)}</td></tr>`).join('')}</tbody></table></div>
+      <td class="r num">${f(x.c)}</td>${pcell(x.chg,2)}<td class="r"><span class="rs" style="color:${rsColor(x.rsr)}">${x.rsr??'—'}</span></td>${pcell(x.r63)}${epsCell(x)}<td class="r num">${x.mcap!=null?f(x.mcap*10,0):'—'}</td><td>${ttbar(x.tt)}</td></tr>`).join('')}</tbody></table></div>
     ${P.length>10?`<button class="tog" id="peer-more" type="button">${PEER_ALL?'只顯示頭 10 隻':`顯示全部 ${P.length} 隻`}</button>`:''}`;
   if($('peer-more')) $('peer-more').onclick=()=>{PEER_ALL=!PEER_ALL; drawPeers(s)};
   sortApply('peer');
@@ -4196,7 +4208,7 @@ function showStock(t, from){
   $('s-stats').innerHTML=[
     ...(s.secQuarter?[stat('SEC · '+s.secQuarter.end, Object.entries(s.secQuarter.metrics).map(([k,m])=>`<a href="${esc(m.url)}" target="_blank" rel="noopener">${k==='eps'?'稀釋 EPS':'營收'} ${esc(m.currency||'USD')} ${m.value.toLocaleString('en-US',{maximumFractionDigits:6})} ↗</a>`).join('<br>')+'<br>'+secSummary(s),'wide')]:[]),
     ...(issuer?[stat('公司公告 · '+issuer.quarter+' 季度',`${esc(issuer.revenue)}<br>${esc(issuer.eps)}<br><a href="${esc(issuer.url)}" target="_blank" rel="noopener">${esc(issuer.date)} 公告 ↗</a>${fStale(s)&&!s.secQuarter?'<div class="muted small">下方增長率仍用上一季數列</div>':''}`,'wide')]:[]),
-    stat('RS 排名', `<span style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span>${s.prsr!=null&&s.prsr!==s.rsr?` <span class="muted small">昨日 ${s.prsr}</span>`:''}<span class="explain">${EXP_RS()}</span>`,'wide'), stat('距 52 週高', f(s.dh,1)+'%'),
+    stat('RS 排名', `<span style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span>${s.rsr!=null&&s.prsr!=null&&s.prsr!==s.rsr?` <span class="muted small">昨日 ${s.prsr}</span>`:''}<span class="explain">${EXP_RS()}</span>`,'wide'), stat('距 52 週高', f(s.dh,1)+'%'),
     stat('距 50 日線', `<span class="${cls(s.d50)}">${sgn(s.d50)}%</span>`), stat('距 200 日線', `<span class="${cls(s.d200)}">${sgn(s.d200)}%</span>`),
     stat('1 個月', `<span class="${cls(s.r21)}">${sgn(s.r21)}%</span>`), stat('3 個月', `<span class="${cls(s.r63)}">${sgn(s.r63)}%</span>`),
     stat('6 個月', `<span class="${cls(s.r126)}">${sgn(s.r126)}%</span>`), stat('1 年', `<span class="${cls(s.r252)}">${sgn(s.r252)}%</span>`),
@@ -4227,8 +4239,8 @@ function showStock(t, from){
   $('s-tt').innerHTML='<li class="muted small">載入緊…</li>';
   $('s-mvp').innerHTML=[
     [s.mvpm>=10, `有 10 日或以上收高（${s.mvpm} 日）`],
-    [s.mvpv!=null&&s.mvpv>=20, `成交量比之前 15 日多 20% 或以上（${sgn(s.mvpv,0)}%）`],
-    [s.mvpp!=null&&s.mvpp>=20, `股價升 20% 或以上（${sgn(s.mvpp)}%）`],
+    [s.volumePass??(s.mvpv!=null&&s.mvpv>=20), `成交量比之前 15 日多 20% 或以上（${sgn(s.mvpv,0)}%）`],
+    [s.pricePass??(s.mvpp!=null&&s.mvpp>=20), `股價升 20% 或以上（${sgn(s.mvpp)}%）`],
   ].map(([b,l])=>`<li>${ok(b)}<span>${l}</span></li>`).join('');
   SD=null; window.SDX=null;
   tvPaint();

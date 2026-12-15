@@ -147,12 +147,16 @@ def run(data, today=None, now=None):
             add(0, f"{s['s']} 大幅波動 · 收市價已核對 {s['chg']:+.2f}%"
                 f"（{proof['previous']} USD {proof['closes'][0]:g} → {proof['day']} USD {proof['closes'][1]:g}）",
                 "move:" + s["s"])
-    bad = [s["s"] for s in st if not s.get("c") or s["c"] <= 0 or not 1 <= s.get("rsr", 0) <= 99]
+    bad = [s["s"] for s in st if not s.get("c") or s["c"] <= 0 or (s.get("rsr") is not None and not 1 <= s["rsr"] <= 99)]
     add(0 if not bad else 2, "價格同 RS 數值：" + ("正常" if not bad else f"{len(bad)} 隻異常，例如 {'、'.join(bad[:6])}"))
+    if any(s.get("rsr") is None for s in st):
+        add(1, "有股票缺少 RS 計算所需歷史價格")
     flagged = sum(1 for s in st if set(s.get("ew") or []) & {"turn", "base"})
     add(0, f"EPS 增長百分比要小心睇（轉虧為盈或基數接近零）：{flagged} 隻，表入面有 ⚠ 標示")
 
     h = data["hist"][-1]
+    if h.get("score") is None:
+        add(1, "大市風險分缺少當日指標，暫停計分")
     if "p" in h:
         records = [h] + ([data["tech"]["hist"][-1]] if data.get("tech") else [])
         ok = all(r["score"] == sum(r["p"].values()) for r in records)

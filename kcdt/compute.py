@@ -9,6 +9,7 @@ import math
 import numpy as np
 import pandas as pd
 
+from .mkt import close_minute
 from .verified import apply_issuer_report, security_directory
 from .checks import coverage, fund_stale
 
@@ -238,13 +239,13 @@ def ny_day(ts):
 
 
 def ny_session(ts):
-    """Unix time of a report -> "bmo" (before 09:30 New York time) / "amc" (16:00 or later) / None (during the
+    """Unix time of a report -> "bmo" (before 09:30 New York time) / "amc" (at or after the equity close) / None (during the
     session, or exactly midnight, which Yahoo uses when it has a date but no time)."""
     if not ts:
         return None
     t = pd.Timestamp(ts, unit="s", tz="UTC").tz_convert(NY)
     m = t.hour * 60 + t.minute
-    return None if m == 0 else "bmo" if m < 570 else "amc" if m >= 960 else None
+    return None if m == 0 else "bmo" if m < 570 else "amc" if m >= close_minute(t) else None
 
 
 def yahoo_next(f, y):
@@ -313,7 +314,9 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
     raw = px["Close"].sort_index().reindex(days)
 
     # ---- temperature (unchanged method) ----
-    ind = indicator_frame(close, high, close["^VIX"]).dropna().tail(HIST_DAYS)
+    vix = raw.get("^VIX", pd.Series(np.nan, index=days))
+    risk = indicator_frame(close, high, vix).replace([np.inf, -np.inf], np.nan)
+    ind = risk.tail(HIST_DAYS)
 
     # ---- per-stock technicals over the whole universe ----
     directory = security_directory(px["Close"].reindex(days), asof, meta["n"])
@@ -325,22 +328,23 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
     ma50, ma200 = c.rolling(50).mean(), c.rolling(200).mean()
     hi252, lo252 = h.rolling(252).max(), l.rolling(252).min()
     last, prev = c.iloc[-1], c.iloc[-2]
-    chg = (last / prev - 1) * 100
-    ret = {k: (last / c.iloc[-1 - k] - 1) * 100 for k in (5, 15, 21, 63, 126, 252)}
+    chg = (last / prev.where(prev > 0) - 1) * 100
+    ret = {k: (last / c.shift(k).iloc[-1].where(lambda x: x > 0) - 1) * 100 for k in (5, 15, 21, 63, 126, 252)}
     rs_rank = _rs_rank(c, -1)
     rs_prev = _rs_rank(c, -2)  # yesterday's rank, for 今日有咩變咗
     ma50p, ma200p = ma50.iloc[-2], ma200.iloc[-2]
     avgv50 = v.rolling(50).mean().iloc[-1]
-    rvol = v.iloc[-1] / avgv50
+    rvol = v.iloc[-1] / avgv50.where(avgv50 > 0)
     new_high = h.iloc[-1] >= hi252.iloc[-2]
     new_low = l.iloc[-1] <= lo252.iloc[-2]
 
     # MVP ("ants"): last 15 sessions — 10+ up days, volume +20% vs the 15 before, price +20%
     up = (c.diff() > 0).tail(15).sum()
-    v15, v15p = v.tail(15).mean(), v.iloc[-30:-15].mean()
+    v15, v15p = v.tail(15).sum(min_count=15), v.iloc[-30:-15].sum(min_count=15)
+    growth = (v15 / v15p.where(v15p > 0) - 1) * 100
     mvp_m = up >= 10
-    mvp_v = (v15 / v15p - 1) >= 0.20
-    mvp_p = ret[15] >= 20
+    mvp_v = (v15p > 0) & (5 * v15 >= 6 * v15p)
+    mvp_p = (ret[15] >= 20) | np.isclose(ret[15], 20, rtol=0, atol=1e-10)
     mvp = mvp_m.astype(int) + mvp_v.astype(int) + mvp_p.astype(int)
 
     stocks = []
@@ -361,10 +365,12 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
             r126=_f(ret[126][t], 1), r252=_f(ret[252][t], 1),
             d50=_f((lc / m50 - 1) * 100, 1), d200=_f((lc / m200 - 1) * 100, 1),
             x50=bool(m50 > m200), dh=_f((lc / hi252[t].iloc[-1] - 1) * 100, 1),
-            av=int(avgv50[t]) if not pd.isna(avgv50[t]) else 0, vol=int(v[t].iloc[-1]) if not pd.isna(v[t].iloc[-1]) else 0,
+            av=int(avgv50[t]) if pd.notna(avgv50[t]) else None, vol=int(v[t].iloc[-1]) if pd.notna(v[t].iloc[-1]) else None,
             rvol=_f(rvol[t]), nh=bool(new_high[t]), nl=bool(new_low[t]),
-            tt=int(sum(bool(x) for x in tt)), rsr=int(rs_rank[t]),
-            mvp=int(mvp[t]), mvpm=int(up[t]), mvpv=_f((v15[t] / v15p[t] - 1) * 100, 0), mvpp=_f(ret[15][t], 1),
+            tt=int(sum(bool(x) for x in tt)), rsr=int(rs_rank[t]) if pd.notna(rs_rank[t]) else None,
+            above50=bool(lc > m50), above200=bool(lc > m200),
+            mvp=int(mvp[t]), mvpm=int(up[t]), mvpv=_f(growth[t], 0),
+            volumePass=bool(mvp_v[t]), pricePass=bool(mvp_p[t]), mvpp=_f(ret[15][t], 1),
         )
         r = raw[t] if t in raw else None
         if r is not None and pd.isna(r.iloc[-1]):
@@ -376,8 +382,9 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
             row.update(chg=None, prevMissing=True)
         # yesterday's technical state: the page works out what changed today
         if not pd.isna(prev[t]) and not pd.isna(ma200p[t]):
-            row.update(pd50=_f((prev[t] / ma50p[t] - 1) * 100, 1), pd200=_f((prev[t] / ma200p[t] - 1) * 100, 1),
-                       px50=bool(ma50p[t] > ma200p[t]), pvol=int(v[t].iloc[-2]) if not pd.isna(v[t].iloc[-2]) else 0,
+            row.update(pabove50=bool(prev[t] > ma50p[t]), pabove200=bool(prev[t] > ma200p[t]),
+                       pc=_f(r.iloc[-2], 6), pd50=_f((prev[t] / ma50p[t] - 1) * 100, 1), pd200=_f((prev[t] / ma200p[t] - 1) * 100, 1),
+                       px50=bool(ma50p[t] > ma200p[t]), pvol=int(v[t].iloc[-2]) if pd.notna(v[t].iloc[-2]) else None,
                        prsr=None if pd.isna(rs_prev[t]) else int(rs_prev[t]))
         record = fund.get(t, {})
         row.update(fundamentals_row(record))
@@ -459,7 +466,7 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
             row.pop("econf", None)
             if not row.get("erep") or row["erep"] < (pd.Timestamp(was) - pd.Timedelta(days=3)).strftime("%Y-%m-%d"):
                 row["eold"] = was
-        up50[t], up200[t] = bool(lc > m50), bool(lc > m200)
+        up50[t], up200[t] = row["above50"], row["above200"]
         stocks.append(row)
 
     # ---- breadth: all stocks and Nasdaq-100 only ----
@@ -485,6 +492,11 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
 
     hist = []
     for d, row in ind.iterrows():
+        if row.isna().any():
+            if d in days[-2:]:
+                hist.append(dict(d=d.strftime("%m-%d"), score=None, b50=_f(above50[d], 1),
+                                 b200=_f(above200[d], 1), n50=_f(nd50[d], 1), n200=_f(nd200[d], 1)))
+            continue
         val = {k: round(float(row[k]), 2) for k, *_ in RULES}
         pts = {k: points(val[k], y, r, s) for k, _n, y, r, s, _u in RULES}
         hist.append(dict(d=d.strftime("%m-%d"), score=sum(pts.values()), v=val, p=pts,
@@ -492,22 +504,22 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
                          n50=_f(nd50[d], 1), n200=_f(nd200[d], 1)))
 
     def pct(t, k, back=0):
-        s = close[t].dropna()
-        if len(s) < k + back + 1:
+        s = raw[t]
+        if len(s) < k + back + 1 or not s.iloc[-1-k-back] > 0:
             return None
         return _f((s.iloc[-1 - back] / s.iloc[-1 - k - back] - 1) * 100)
 
     def ytd(t):
-        s = close[t].dropna()
+        s = raw[t]
         base = s[s.index.year < s.index[-1].year]
-        return _f((s.iloc[-1] / base.iloc[-1] - 1) * 100) if len(base) else None
+        return _f((s.iloc[-1] / base.iloc[-1] - 1) * 100) if len(base) and base.iloc[-1] > 0 else None
 
     # m1 = one month (21 sessions); pv = the same periods ending the session before, for 較昨日排名
     sectors = [dict(t=t, n=n, d1=pct(t, 1), d5=pct(t, 5), d10=pct(t, 10), m1=pct(t, 21), h6=pct(t, 126), ytd=ytd(t),
                     pv=dict(d1=pct(t, 1, 1), d5=pct(t, 5, 1), m1=pct(t, 21, 1)))
                for t, n in SECTORS if t in close]
-    idx = [dict(n=n, l=_f(close[t].dropna().iloc[-1]), p=_f(close[t].dropna().iloc[-2]))
-           for t, n in INDICES if t in close]
+    idx = [dict(n=n, l=_f(raw[t].iloc[-1]), p=_f(raw[t].iloc[-2]))
+           for t, n in INDICES if t in raw and len(raw) >= 2 and raw[t].tail(2).gt(0).all()]
     minis = []
     for t, n, u in MINIS:
         if t not in close:
@@ -519,8 +531,8 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
 
     return dict(
         asof=asof, special=directory,
-        hist=hist, tech=tech(close, high, nd), panic=_panic(indicator_frame(close, high, close["^VIX"]).dropna()),
-        rebound=_rebound(close["QQQ"].dropna()) if "QQQ" in close else None,
+        hist=hist, tech=tech(close, high, nd), panic=_panic(risk.dropna()) if hist and hist[-1]["score"] is not None else None,
+        rebound=_rebound(close["QQQ"].dropna()) if "QQQ" in raw and raw["QQQ"].tail(25).notna().all() else None,
         stocks=stocks, idx=idx, sectors=sectors, minis=minis,
         breadth=dict(usa=breadth(stocks), all=breadth([s for s in stocks if s["idx"]]),
                      ndx=breadth([s for s in stocks if s["ndx"]])),
@@ -532,9 +544,11 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
 
 def _rs_rank(c, i):
     """RS on session i: 3-month return x40% + 1-, 6- and 12-month x20% each, ranked 1-99 across the pool."""
-    ret = lambda k: (c.iloc[i] / c.iloc[i - k] - 1) * 100
+    if len(c) < 252 - i:
+        return pd.Series(np.nan, index=c.columns)
+    ret = lambda k: (c.iloc[i] / c.iloc[i - k].where(lambda x: x > 0) - 1) * 100
     rs = 0.4 * ret(63) + 0.2 * ret(126) + 0.2 * ret(252) + 0.2 * ret(21)
-    return (rs.rank(pct=True) * 98 + 1).round()
+    return (rs.where(np.isfinite(rs)).rank(pct=True) * 98 + 1).round()
 
 
 def _panic(ind):
@@ -555,6 +569,8 @@ def tech(close, high, members):
     if "^NDX" not in close or "^VXN" not in close:
         return None
     ind = tech_indicator_frame(close, high, members).dropna().tail(HIST_DAYS)
+    if ind.empty or ind.index[-1] != close.index[-1]:
+        return None
     hist = []
     for d, row in ind.iterrows():
         score, pts = tech_score(row)
@@ -592,7 +608,19 @@ def kc_technical(px, meta):
 
 def _clean(px):
     days = px["Close"]["^GSPC"].dropna().index
-    return {k: v.sort_index().loc[days].ffill(limit=3) for k, v in px.items()}
+    cleaned = {}
+    for key, frame in px.items():
+        v = frame.reindex(days).replace([np.inf, -np.inf], np.nan)
+        if key == "Volume":
+            cleaned[key] = v.where(v >= 0)
+        else:
+            filled = v.ffill(limit=3)
+            # Never manufacture current index observations from a prior session.
+            for symbol in ("^VIX", "^VXN", "^NDX"):
+                if symbol in v:
+                    filled[symbol] = v[symbol]
+            cleaned[key] = filled
+    return cleaned
 
 
 def stock_pages(px, stocks, days=260):
@@ -613,6 +641,6 @@ def stock_pages(px, stocks, days=260):
         t = row["s"]
         col = lambda df, d=2: [_f(x, d) for x in df[t].loc[idx]]
         out[t] = dict(row, d=dates, o=col(bars["Open"]), h=col(bars["High"]), l=col(bars["Low"]), cl=col(bars["Close"]),
-                      v=[None if pd.isna(x) else int(x) for x in bars["Volume"][t].loc[idx]],
+                      v=[None if not np.isfinite(x) or x < 0 else int(x) for x in bars["Volume"][t].loc[idx]],
                       m50=col(ma50), m200=col(ma200))
     return out
