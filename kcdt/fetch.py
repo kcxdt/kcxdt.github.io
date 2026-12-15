@@ -1,6 +1,7 @@
 """Download data: index member lists from Wikipedia, prices and fundamentals from Yahoo Finance."""
 import io
 import json
+import math
 import pathlib
 import re
 import time
@@ -1022,44 +1023,82 @@ def nasdaq_recent_gaps(px, candidates):
     recent = close.reindex(sessions)
     targets = [t for t in candidates if t in recent and recent[t].notna().any()
                and recent[t].iloc[-2:].isna().any()]
+
     def get_rows(ticker):
-        try:
-            response = requests.get(f"https://api.nasdaq.com/api/quote/{ticker}/historical",
-                                    params={"assetclass": "stocks", "fromdate": sessions[0].date().isoformat(),
-                                            "todate": sessions[-1].date().isoformat(), "limit": 10},
-                                    headers=NASDAQ_UA, timeout=5)
-            response.raise_for_status()
-            data = response.json()["data"]
-            if data.get("symbol") and data["symbol"].replace(".", "-").upper() != ticker:
-                return []
-            return data["tradesTable"]["rows"] or []
-        except (requests.RequestException, KeyError, TypeError, ValueError):
-            return []
+        response = requests.get(f"https://api.nasdaq.com/api/quote/{ticker}/historical",
+                                params={"assetclass": "stocks", "fromdate": sessions[0].date().isoformat(),
+                                        "todate": sessions[-1].date().isoformat(), "limit": 10},
+                                headers=NASDAQ_UA, timeout=5)
+        response.raise_for_status()
+        payload = response.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return [], "missing data"
+        symbol = data.get("symbol")
+        if not isinstance(symbol, str) or symbol.strip().replace(".", "-").upper() != ticker.replace(".", "-").upper():
+            return [], "missing or mismatched symbol"
+        table = data.get("tradesTable")
+        rows = table.get("rows") if isinstance(table, dict) else None
+        if not isinstance(rows, list) or not rows:
+            return [], "missing rows"
+        return rows, None
 
     # Limit upstream load; apply the results to the shared frames on the main thread.
     targets = targets[:40]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for ticker, rows in zip(targets, pool.map(get_rows, targets)):
+        pending = {t: pool.submit(get_rows, t) for t in targets}
+        for ticker, future in pending.items():
+            # A failed optional request must not terminate iteration over the other symbols.
+            try:
+                rows, error = future.result()
+            except Exception as exc:
+                rows, error = [], type(exc).__name__
+            if error:
+                print(f"Nasdaq gap {ticker}: {error}")
+                continue
             reconcile_rows(px, ticker, sessions, rows)
 
 
 def reconcile_rows(px, ticker, sessions, rows):
     def number(value):
-        return pd.to_numeric(str(value).replace("$", "").replace(",", ""), errors="coerce")
+        if not isinstance(value, (str, int, float)):
+            return None
+        try:
+            text = str(value).strip().removeprefix("$")
+            if "_" in text or ("," in text and not re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", text)):
+                return None
+            n = float(text.replace(",", ""))
+        except (ValueError, OverflowError):
+            return None
+        return n if math.isfinite(n) else None
 
     close = px["Close"]
     dates = {day.strftime("%m/%d/%Y"): day for day in sessions}
-    bars = {dates[r["date"]]: r for r in rows if r.get("date") in dates}
+    bars = {}
+    for row in rows:
+        date = row.get("date") if isinstance(row, dict) else None
+        if not isinstance(date, str) or date not in dates:
+            continue
+        day = dates[date]
+        bar = tuple(number(row.get(k)) for k in ("open", "high", "low", "close", "volume"))
+        if day in bars and bars[day] != bar:
+            # Once disputed, a session cannot supply a price or validate an adjacent day.
+            bars[day] = None
+        else:
+            bars[day] = bar
     for day in sessions[-2:]:
-        row = bars.get(day)
-        if not row or pd.notna(close.at[day, ticker]):
+        if pd.notna(close.at[day, ticker]):
             continue
-        volume = number(row.get("volume"))
-        if pd.isna(volume) or volume <= 0:
+        if not bars.get(day):
+            print(f"Nasdaq gap {ticker} {day.date()}: missing or conflicting rows")
+            continue
+        op, hi, lo, last, volume = bars[day]
+        if volume is None or volume <= 0 or not volume.is_integer():
             close.attrs.setdefault("unconfirmed_trade", {})[ticker] = day.date().isoformat()
+            print(f"Nasdaq gap {ticker} {day.date()}: unconfirmed volume")
             continue
-        op, hi, lo, last = (number(row.get(key)) for key in ("open", "high", "low", "close"))
-        if not (0 < lo <= min(op,last) <= max(op,last) <= hi) or pd.isna(op) or pd.isna(last):
+        if None in (op, hi, lo, last) or not (0 < lo <= min(op, last) <= max(op, last) <= hi):
+            print(f"Nasdaq gap {ticker} {day.date()}: invalid prices")
             continue
         # Match the same security and price basis on a neighbouring trading session.
         factors = []
@@ -1067,17 +1106,19 @@ def reconcile_rows(px, ticker, sessions, rows):
         for pos in (position - 1, position + 1):
             if 0 <= pos < len(sessions):
                 other = sessions[pos]
-                anchor = number(bars.get(other, {}).get("close"))
-                if anchor > 0 and pd.notna(close.at[other, ticker]):
+                anchor = bars[other][3] if bars.get(other) else None
+                if anchor is not None and anchor > 0 and pd.notna(close.at[other, ticker]):
                     if not .67 < last/anchor < 1.5:
                         break
                     factors.append(close.at[other, ticker] / anchor)
         else:
-            if factors and all(abs(factor-1) < .001 for factor in factors):
-                for field, value in zip(("Open","High","Low","Close","Volume"), (op,hi,lo,last,volume)):
+            if factors and all(abs(factor-1) < .001 for factor in factors) and math.isfinite(hi * factors[0]):
+                for field, value in zip(("Open", "High", "Low", "Close", "Volume"), (op, hi, lo, last, volume)):
                     px[field].at[day, ticker] = value if field == "Volume" else value * factors[0]
                 close.attrs.setdefault("verified_bars", {})[ticker] = {
                     "day": day.date().isoformat(), "url": f"https://www.nasdaq.com/market-activity/stocks/{ticker.lower()}/historical"}
+                continue
+        print(f"Nasdaq gap {ticker} {day.date()}: neighbouring close did not verify price")
 
 
 def fetch_prices(u):

@@ -1,4 +1,7 @@
+from types import SimpleNamespace
+
 import pandas as pd
+import pytest
 
 from kcdt import checks, fetch, premarket
 from kcdt.verified import apply_issuer_report, instrument_type
@@ -29,6 +32,83 @@ def test_nasdaq_checked_day_and_no_volume():
     fetch.reconcile_rows(px, "SNDK", days, rows)
     assert px["Close"].iloc[1, 0] == 77.95
     assert round(px["Close"]["SNDK"].pct_change().iloc[-1] * 100, 2) == -5.57
+
+
+def gap_frames():
+    days = pd.to_datetime(["2026-12-10", "2026-12-11", "2026-12-14"])
+    close = pd.DataFrame({"^GSPC": [1., 1., 1.], "ABC": [99., 100., None]}, index=days)
+    px = {k: close.copy() for k in ("Open", "High", "Low", "Close", "Volume")}
+    rows = [dict(date="12/11/2026", close="100"),
+            dict(date="12/14/2026", open="100", high="102", low="98", close="101", volume="1,000")]
+    return px, days, rows
+
+
+@pytest.mark.parametrize("symbol", [None, 12, "", "XYZ"])
+def test_gap_requires_same_security(monkeypatch, symbol):
+    px, _, rows = gap_frames()
+    body = {"data": {"symbol": symbol, "tradesTable": {"rows": rows}}}
+    monkeypatch.setattr(fetch.requests, "get", lambda *a, **kw: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: body))
+    fetch.nasdaq_recent_gaps(px, ["ABC"])
+    assert pd.isna(px["Close"]["ABC"].iloc[-1])
+
+
+@pytest.mark.parametrize("change", [{"high": "inf"}, {"open": "NaN"}, {"low": "-inf"},
+                                    {"volume": "Infinity"}, {"volume": 0}, {"close": "103"},
+                                    {"volume": "10,0"}, {"volume": "0.5"}, {"close": "10_1"}])
+def test_bad_gap_bar_cannot_fill_any_price(change):
+    px, days, rows = gap_frames()
+    rows[-1].update(change)
+    fetch.reconcile_rows(px, "ABC", days, rows)
+    assert all(pd.isna(frame["ABC"].iloc[-1]) for frame in px.values())
+    assert "verified_bars" not in px["Close"].attrs
+
+
+@pytest.mark.parametrize("index,change", [(0, {"close": "100.01"}), (1, {"close": "99"}), (1, {"volume": "2,000"})])
+def test_conflicting_duplicates_cannot_fill_or_verify(index, change):
+    px, days, rows = gap_frames()
+    conflict = dict(rows[index], **change)
+    fetch.reconcile_rows(px, "ABC", days, [conflict, *rows, rows[index]])
+    assert pd.isna(px["Close"]["ABC"].iloc[-1])
+    assert px["Close"]["ABC"].iloc[-2] == 100
+
+
+def test_matching_duplicates_and_malformed_rows():
+    px, days, rows = gap_frames()
+    fetch.reconcile_rows(px, "ABC", days, [None, {"date": []}, *rows, dict(rows[1], close="$101.00")])
+    assert px["Close"]["ABC"].iloc[-1] == 101
+    assert px["Volume"]["ABC"].iloc[-1] == 1000
+
+
+def test_breadth_checks_exact_flags_and_legacy_snapshots():
+    # Both distances round to 0.0; the two stocks are on opposite sides.
+    stocks = [dict(s=s, c=100, chg=0, ndx=first, idx=first, d50=0., d200=0.,
+                   above50=first, above200=not first) for s, first in (("ABC", True), ("XYZ", False))]
+    index = dict(n=1, a50=1, a200=0)
+    data = dict(stocks=stocks, asof="2026-12-14", fcov=[0, 0],
+                hist=[dict(score=50, b50=50., b200=50., n50=100., n200=0.)],
+                breadth=dict(usa=dict(n=2, adv=0, a50=1, a200=1), ndx=index, all=index.copy()))
+
+    def levels():
+        return {row.get("k"): row["lv"] for row in checks.run(data, today=data["asof"])}
+
+    assert levels()["breadthDetail"] == 0
+    for key in ("above50", "above200"):
+        stocks[0][key] = not stocks[0][key]
+        assert levels()["breadthDetail"] == 2
+        stocks[0][key] = not stocks[0][key]
+    data["breadth"]["all"]["a200"] = 1
+    assert levels()["breadthDetail"] == 2
+    data["breadth"]["all"]["a200"] = 0
+    data["hist"][-1]["b200"] = 51.
+    assert levels()["b200usa"] == 2
+    data["hist"][-1]["b200"] = 50.
+    for row in stocks:
+        row.pop("above50")
+        row.pop("above200")
+    assert levels()["breadthDetail"] == 1
+    data["breadth"]["usa"]["a50"] = 3
+    assert levels()["breadthDetail"] == 2
 
 
 def test_pending_estimate_and_security_types():
