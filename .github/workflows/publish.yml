@@ -1,0 +1,74 @@
+name: Publish website from saved data
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'kcdt/template.html'
+      - 'kcdt/static/**'
+      - 'kcdt/__main__.py'
+      - 'kcdt/republish.py'
+      - '.github/workflows/publish.yml'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/daily.yml'
+      - '.github/workflows/publish.yml'
+      - 'kcdt/__main__.py'
+      - 'kcdt/republish.py'
+      - 'tests/test_publish.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('preview-{0}', github.run_id) || 'pages' }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Test the build without publishing
+        if: github.event_name == 'pull_request'
+        run: |
+          pip install pytest
+          python -m pytest -q tests
+      - uses: actions/cache/restore@v4
+        with:
+          path: site
+          key: site-latest
+          restore-keys: site-
+          fail-on-cache-miss: true
+      - name: Verify published snapshot and rebuild the UI
+        run: python -m kcdt.republish
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site
+          key: site-${{ github.run_id }}-${{ github.run_attempt }}
+
+  deploy:
+    needs: render
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

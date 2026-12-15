@@ -220,7 +220,7 @@ def snapshot_done(day, folder):
         built = json.loads(f.read_text(encoding="utf-8")).get("built")
     except ValueError:
         return False
-    after = pd.Timestamp(f"{day} 16:20", tz=NY)
+    after = pd.Timestamp(day, tz=NY) + pd.Timedelta(minutes=close_minute(day) + 20)
     return bool(built) and pd.Timestamp(built.replace("Z", "+00:00")) >= after
 
 
@@ -241,14 +241,47 @@ def last_day_coverage(px):
     80 of 2,711 had Monday's bar). build() fills gaps from the day before, so publishing then would label
     Friday's prices as Monday's close, every change 0%."""
     c = px["Close"]
-    days = c["^GSPC"].dropna().index
+    days = c["^GSPC"].dropna().index.sort_values()
+    if len(days) < 2:
+        raise ValueError("Missing S&P 500 sessions")
     c = c.sort_index().loc[days[-2:], [t for t in c.columns if not t.startswith("^")]]
-    had = c.iloc[0].notna()
-    return float(c.iloc[1][had].notna().mean()) if had.any() else 0.0, days[-1].strftime("%Y-%m-%d")
+    valid = (c > 0) & (c < float("inf"))
+    had = valid.iloc[0]
+    return float(valid.iloc[1][had].mean()) if had.any() else 0.0, days[-1].strftime("%Y-%m-%d")
 
 
 def say(msg, t0=time.time()):
     print(f"[{(time.time() - t0) / 60:4.1f} min] {msg}", flush=True)
+
+
+MIN_COVERAGE = 0.90
+
+
+def price_day(now):
+    # Match drop_open_session's 20-minute buffer, including shortened sessions.
+    if is_trading_day(now) and now.hour * 60 + now.minute >= close_minute(now) + 20:
+        return now.date().isoformat()
+    return close_due(now)
+
+
+def checked_prices(meta, now=None):
+    """Retry the entire adjusted series once. Never splice bars from different downloads."""
+    for attempt in range(2):
+        try:
+            raw = fetch_prices(meta)
+            at = now if now is not None else pd.Timestamp.now(tz=NY)
+            px = drop_open_session(raw, at)
+            cover, last = last_day_coverage(px)
+            expected = price_day(at)
+            say(f"prices to {last}: {cover:.1%} of stocks have that day's close (expected {expected})")
+            if last == expected and cover >= MIN_COVERAGE:
+                return px
+        except (RuntimeError, ValueError, KeyError, IndexError, OSError) as exc:
+            say(f"Price download or validation failed: {type(exc).__name__}")
+        if attempt == 0:
+            say("Retrying prices in 30 seconds")
+            time.sleep(30)
+    return None
 
 
 def main():
@@ -269,13 +302,14 @@ def main():
                 open(out, "a").write("run=false\n")
             return
     meta = universe()
-    px = drop_open_session(fetch_prices(meta))
-    cover, last = last_day_coverage(px)
-    say(f"prices to {last}: {cover:.1%} of stocks have that day's close")
-    if cover < 0.9:
-        # exit code 1: the report job opens an issue, and the next backup slot (or the Claude check) tries again
-        sys.exit(f"only {cover:.1%} of stocks have a close for {last}: Yahoo hasn't posted the day yet. "
-                 "Not publishing, so the site keeps the previous close instead of showing old prices as new.")
+    px = checked_prices(meta)
+    if px is None:
+        if mode == "close" and out and "--reuse-same-close" in sys.argv:
+            print("::warning::New prices failed validation. Checking for an already published same-session close.")
+            with open(out, "a") as outputs:
+                outputs.write("run=reuse\n")
+            return
+        sys.exit("No valid current close after retry. No fresh data published.")
     # Nasdaq's calendar first: its confirmed reports decide which cached fundamentals are a quarter behind
     earn, done = earnings_calendar(cache_file=ROOT / "cache" / "earnings_done.json")
     reports = report_times(done)
