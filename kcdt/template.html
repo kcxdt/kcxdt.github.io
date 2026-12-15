@@ -1427,19 +1427,20 @@ function intraPaint(t){ const box=$('s-intra'); if(!box) return;
   const x=q.x, qd=lDay(q.at), hm=lHM(q.at), st=(l,v,sess,cls='')=>`<div${cls?` class="${cls}"`:''}><span>${l}</span><b>${v}</b><small class="muted">${sess}</small></div>`;
   // the regular session before the quote's day, from the stock page's daily bars
   let pi=-1; const SD=typeof window.SDX!=='undefined'?window.SDX:null; if(SD&&SD.d) for(let i=SD.d.length-1;i>=0;i--) if(SD.d[i]<qd){pi=i;break}
-  const pc=pi>=0?SD.cl[pi]:q.sess!=='post'?q.prev:null, pd=pi>=0?SD.d[pi]:null;
+  const previous=quoteBaseDay(qd,'reg'), pd=pi>=0&&SD.d[pi]===previous?previous:null;
+  const pc=pd?SD.cl[pi]:q.prevDay===previous?q.prev:null;
   const gap=v=>pc&&v!=null?(v/pc-1)*100:null, L=[];
   const today=qd===ymd(nyNow());
   // Once the site has that day's official daily bar (after the close update), open / high / low / volume come from it:
   // Yahoo's 5-minute bars leave out the opening and closing auctions (CLMB 11-12: first bar 43.09 against the official
   // open 42.99, 167K shares against 194K). Before that the figures are marked as estimates from the 5-minute bars.
   let di=-1; if(SD&&SD.d) di=SD.d.indexOf(qd);
-  if(di>=0&&x&&!x.off&&x.o!=null&&SD.o&&SD.o[di]!=null&&q.sess==='post'){ x.o=SD.o[di]; x.hi=SD.h[di]; x.lo=SD.l[di]; x.volOff=SD.v[di]||null; x.off=true }
+  if(di>=0&&x&&!x.off&&SD.o&&SD.o[di]!=null&&q.sess==='post'){ x.o=SD.o[di]; x.hi=SD.h[di]; x.lo=SD.l[di]; x.volOff=SD.v[di]||null; x.off=true }
   if(x){
     L.push(st('盤前高／低', x.pre?`${f(x.pre[0])} ／ ${f(x.pre[1])}`:'—', `盤前 04:00–09:30${x.o==null&&x.pre?` · 至 ${hm}`:''}`));
     if(x.o!=null) L.push(st('開市價 · 裂口 Gap', `${f(x.o)} <span class="${cls(gap(x.o))}">${sgn(gap(x.o),2)}%</span>`, `${x.off?'官方開市價':'09:30 第一段 5 分鐘線（估算）'}，對${pd?` ${pd.slice(5)} `:'上日'}收市`));
     else if(q.sess==='pre') L.push(st('盤前裂口（未開市）', `<span class="${cls(gap(q.p))}">${sgn(gap(q.p),2)}%</span>`, `盤前 ${hm} 價 ${f(q.p)} 對上日收市`));
-    if(x.hi!=null) L.push(st('今日高／低', `${f(x.hi)} ／ ${f(x.lo)}`, `正常時段 09:30 至 ${q.sess==='reg'?hm:'16:00'}`));
+    if(x.hi!=null) L.push(st('今日高／低', `${f(x.hi)} ／ ${f(x.lo)}`, `正常時段 09:30 至 ${q.sess==='reg'?hm:(D.earlyCloses||[]).includes(qd)?'13:00':'16:00'}`));
     if(x.vwap!=null){ const vp=q.sess==='reg'?(q.p/x.vwap-1)*100:null;
       L.push(st('VWAP（約）', `${f(x.vwap)}${vp==null?'':` <span class="muted small">現價${vp>=0?'高':'低'}過 ${f(Math.abs(vp),2)}%</span>`}`, `正常時段 5 分鐘線估算，未計開市／收市競價`)) }
     if(x.vol) L.push(st('相對成交量', x.rv!=null?`${f(x.rv,2)} 倍 <span class="muted small">${kvol(x.vol)}</span>`:kvol(x.vol), '5 分鐘線累計（未計競價，比官方全日數少）'+(x.rv!=null?`，對比前 ${x.rvn} 日同一時間`:'')));
@@ -1454,6 +1455,22 @@ function intraPaint(t){ const box=$('s-intra'); if(!box) return;
 }
 // Ask for whatever is on screen now: watchlist rows, open journal rows, the stock page. Groups of 25 (the Worker's limit).
 let etfQuoteAttempt=0;
+const quoteRequests=new Map();
+function acceptQuote(symbol,quote,request){
+  const latest=request===quoteRequests.get(symbol), old=LQ[symbol];
+  if(!Number.isFinite(quote?.p)||quote.p<=0||!Number.isSafeInteger(quote.at)||quote.at<=0||quote.at>8640000000000){
+    if(latest) LIVE_ERRORS.set(symbol,'暫未有報價');
+    return;
+  }
+  if(old&&quote.at<old.at) return;
+  if(latest) LIVE_ERRORS.delete(symbol);
+  if(!old||quote.at>old.at){ LQ[symbol]=quote; return }
+  // Same timestamp: a late list response must not erase details from the stock page.
+  const merged=latest?{...old,...quote}:old;
+  if(quote.x && (!old.x||latest)) merged.x={...old.x,...quote.x};
+  else if(old.x) merged.x=old.x;
+  LQ[symbol]=merged;
+}
 async function liveLoad(){ if(!LIVE_URL||document.hidden) return;
   const want=new Set([...document.querySelectorAll('.view:not([hidden]) [data-live]')].map(e=>e.dataset.live.toUpperCase()));
   // the stock page's own symbol is asked for separately with &x=1: it also gets the day figures (日內交易資訊)
@@ -1468,21 +1485,17 @@ async function liveLoad(){ if(!LIVE_URL||document.hidden) return;
   let quoteError='';
   await Promise.all(parts.map(async part=>{
     const symbols=decodeURIComponent(part.split('&')[0]).split(',');
+    const request={};
+    for(const symbol of symbols) quoteRequests.set(symbol,request);
     const includesEtf=etf && part.split(',').includes(etf);
     try{
       const response=await fetch(`${LIVE_URL}/quotes?s=${part}`,{signal:AbortSignal.timeout(15000)});
       if(!response.ok) throw Error(response.status);
       const {q}=await response.json();
-      for(const symbol of symbols){
-        if(q?.[symbol]?.p>0) LIVE_ERRORS.delete(symbol);
-        else LIVE_ERRORS.set(symbol,'暫未有報價');
-      }
-      for(const [symbol,quote] of Object.entries(q||{})){
-        if(quote?.p>0 && (!LQ[symbol] || quote.at>=LQ[symbol].at)) LQ[symbol]=quote;
-      }
+      for(const symbol of symbols) acceptQuote(symbol,q?.[symbol],request);
       if(includesEtf && !(q?.[etf]?.p>0)) quoteError='暫時未有報價';
     }catch{
-      for(const symbol of symbols) LIVE_ERRORS.set(symbol,'報價連線失敗');
+      for(const symbol of symbols) if(quoteRequests.get(symbol)===request) LIVE_ERRORS.set(symbol,'報價連線失敗');
       if(includesEtf) quoteError='連線失敗，未能更新報價';
     }
   }));
@@ -4299,7 +4312,7 @@ function showEtf(t){ const E=etfIndex(), e=E[t]||{s:t,n:'',k:'X'};
 }
 function etfLive(){ const t=pageEtf(), q=t&&LQ[t]; if(!t) return;
   if(!q){ return }
-  const c=q.prev?(q.p/q.prev-1)*100:null, base=q.sess==='post'?' '+lDay(q.at).slice(5)+' 收市':'上日收市'  /* weekend: Friday's date, not 「今日」 */;
+  const c=q.prevDay===quoteBaseDay(lDay(q.at),q.sess)&&q.prev>0?(q.p/q.prev-1)*100:null, base=q.sess==='post'?' '+lDay(q.at).slice(5)+' 收市':'上日收市'  /* weekend: Friday's date, not 「今日」 */;
   $('e-px').textContent=f(q.p);
   $('e-live').innerHTML=`${c==null?'':`<span class="${cls(c)}">${sgn(c,2)}%</span> 對${base} · `}${LSESS[q.sess]||'交易時段'} · 美東 ${lHM(q.at)}<br>延遲最少 15 分鐘`;
 }
@@ -4325,6 +4338,8 @@ function tvPaint(){
 document.querySelectorAll('.themesw button').forEach(b=>b.addEventListener('click',()=>{if(TVKEY) tvPaint()}));
 
 // Refresh published news in place. Never discard a journal form to load a new close.
+const newNqVersion=rev=>rev.nq_t>(D.nq?.at||'') ||
+  (rev.nq_t===D.nq?.at && rev.nq_rev>(D.nq?.revision||0));
 let checkingVersion=false;
 async function checkVersion(manual=false){
   if(checkingVersion||document.hidden) return;
@@ -4335,11 +4350,11 @@ async function checkVersion(manual=false){
     if(rev.built && rev.built>D.built || rev.pm_t && rev.pm_t>(D.pm_t||'')){
       $('load-version').hidden=false;
       message.textContent='有新收市或盤前資料，請先儲存編輯。';
-      if(!$('v-nq').hidden && rev.nq_t>(D.nq?.at||'')) await refreshNq();
+      if(!$('v-nq').hidden && newNqVersion(rev)) await refreshNq();
       return;
     }
     const fields=['econ_t','news_t'];
-    if(fields.some(k=>rev[k] && rev[k]>(D[k]||'')) || rev.nq_t>(D.nq?.at||'')){
+    if(fields.some(k=>rev[k] && rev[k]>(D[k]||'')) || newNqVersion(rev)){
       const feed=await reportJSON('updates.json',AbortSignal.timeout(12000));
       if(feed.built!==D.built) return;
       acceptNq(feed.nq);
@@ -4467,10 +4482,10 @@ function drawEvents(){
   $('nq-event-src').innerHTML=sourceLine(['nasdaq','forex'],fetchedStamp(D.econ_t));
 }
 function acceptNq(n){
-  if(!n?.day || !Number.isFinite(Date.parse(n.at)) || !(n.last>0)) return false;
+  if(!n?.day || !Number.isFinite(Date.parse(n.at)) || !Number.isFinite(n.last) || !(n.last>0)) return false;
   const old=D.nq, gaps=x=>Object.values(x.gaps||{}).reduce((a,b)=>a+b,0);
   if(old && (Date.parse(n.at)<Date.parse(old.at) || (Date.parse(old.at)===Date.parse(n.at) &&
-     (gaps(n)>gaps(old) || (gaps(n)===gaps(old) && (old.partial || !n.partial)))))) return false;
+     (gaps(n)>gaps(old) || (gaps(n)===gaps(old) && !((n.revision||0)>(old.revision||0)) && (old.partial || !n.partial)))))) return false;
   D.nq=n;
   if(drawn.nq){
     nqLevels();

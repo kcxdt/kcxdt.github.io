@@ -74,7 +74,11 @@ async function quotes(request, url, ctx) {
   await Promise.all(syms.map(async (s) => {
     const m = MEM.get(s);
     if (m && now - m.t < 60) { q[s] = m.v; return; }
-    try { q[s] = await delayed(s, now); MEM.set(s, { t: now, v: q[s] }); } catch (e) { console.log(`${s}: ${e.message}`); }
+    try {
+      const item = await delayed(s, now), last = MEM.get(s);
+      if (last?.v && item && (last.v.at > item.at || (last.v.at === item.at && last.t > now))) q[s] = last.v;
+      else if (item) { q[s] = item; MEM.set(s, { t: now, v: item }); }
+    } catch (e) { console.log(`${s}: ${e.message}`); }
   }));
   // the day figures only when asked for (one stock page), so the watchlist's answer stays small
   if (url.searchParams.get("x") !== "1") for (const s in q) if (q[s] && q[s].x) q[s] = { ...q[s], x: undefined };
@@ -108,12 +112,27 @@ function previousDay(d) {
 // The last bar that ended at least DELAY seconds ago, the regular-session close before it, and which session it was in.
 // Exported for the test in tests/test_worker_quotes.mjs.
 export function pick(r, now) {
-  const ts = r.timestamp || [], c = (r.indicators.quote[0] || {}).close || [], gran = 300;
-  // A bar's close is the price at its end; Yahoo's newest bar is unfinished and stamped with its last trade's time
-  const end = (k) => (ts[k] % gran ? ts[k] : ts[k] + gran);
-  let i = ts.length - 1;
-  while (i >= 0 && (c[i] == null || end(i) > now - DELAY)) i--;
-  if (i < 0) return null;
+  const source = r?.timestamp, input = r?.indicators?.quote?.[0], gran = 300;
+  if (!Array.isArray(source) || !input || !Number.isFinite(now)) return null;
+  const barEnd = t => t % gran ? t : t + gran;
+  // Keep all fields of a bar together. No future or duplicate bar may enter any aggregate.
+  const rows = new Map();
+  for (let k=0; k<source.length; k++) {
+    const t=source[k], price=input.close?.[k];
+    if (!Number.isSafeInteger(t) || t<=0 || barEnd(t)>now-DELAY || !Number.isFinite(price) || price<=0) continue;
+    rows.set(t,k);
+  }
+  if (!rows.size) return null;
+  const ts=[...rows.keys()].sort((a,b)=>a-b);
+  const fields={};
+  for (const key of ["open","high","low","close","volume"]) {
+    fields[key]=ts.map(t=>{
+      const x=input[key]?.[rows.get(t)];
+      return Number.isFinite(x) && (key==="volume" ? x>=0 : x>0) ? x : null;
+    });
+  }
+  const c=fields.close, i=ts.length-1, end=k=>barEnd(ts[k]);
+  r={timestamp:ts, indicators:{quote:[fields]}, meta:r.meta};
   // Cache by UTC hour within this response. DST can change between two adjacent sessions.
   const offsets = new Map();
   function local(t) {
@@ -157,33 +176,34 @@ export function pick(r, now) {
 function dayFigures(r, i, { day: dayOf, tod, inReg, open, end }) {
   const ts = r.timestamp, Q = r.indicators.quote[0] || {}, d = dayOf(ts[i]);
   const H = Q.high || [], L = Q.low || [], C = Q.close || [], O = Q.open || [], V = Q.volume || [];
-  let pre = null, o = null, hi = null, lo = null, pv = 0, vol = 0;
+  let pre = null, o = null, hi = null, lo = null, pv = 0, vol = 0, missingVolume = false;
   for (let k = 0; k <= i; k++) {
     if (dayOf(ts[k]) !== d || C[k] == null) continue;
     const h = H[k] ?? C[k], l = L[k] ?? C[k];
-    if (tod(ts[k]) < open) {
+    if (tod(ts[k]) >= 14400 && tod(ts[k]) < open) {
       pre = pre ? [Math.max(pre[0], h), Math.min(pre[1], l)] : [h, l];
     } else if (inReg(ts[k])) {
-      if (o == null) o = O[k] ?? C[k];
+      if (tod(ts[k]) === open) o = O[k] ?? null;
       hi = hi == null ? h : Math.max(hi, h); lo = lo == null ? l : Math.min(lo, l);
+      if (V[k] == null) missingVolume = true;
       vol += V[k] || 0; pv += ((h + l + C[k]) / 3) * (V[k] || 0);
     }
   }
   // relative volume: earlier days' regular volume up to the same time of day as the last bar used
   let rv = null, rvn = 0;
-  if (o != null) {
+  if (o != null && !missingVolume) {
     const upto = inReg(ts[i]) ? tod(end(i)) : Infinity, by = new Map();
     for (let k = 0; k < ts.length; k++) {
       const dk = dayOf(ts[k]);
       if (dk >= d || !inReg(ts[k]) || tod(end(k)) > upto) continue;
-      by.set(dk, (by.get(dk) || 0) + (V[k] || 0));
+      by.set(dk, (by.get(dk) ?? 0) + (V[k] ?? NaN));
     }
     const past = [...by.values()].filter((x) => x > 0);
     rvn = past.length;
     if (rvn) rv = vol / (past.reduce((a, b) => a + b, 0) / rvn);
   }
-  const R = (x) => (x == null ? null : round(x));
-  return { pre: pre && [R(pre[0]), R(pre[1])], o: R(o), hi: R(hi), lo: R(lo), vwap: vol ? R(pv / vol) : null, vol,
-    rv: rv == null ? null : Math.round(rv * 100) / 100, rvn };
+  const R = (x) => Number.isFinite(x) ? round(x) : null;
+  return { pre: pre && [R(pre[0]), R(pre[1])], o: R(o), hi: R(hi), lo: R(lo), vwap: vol && !missingVolume ? R(pv / vol) : null, vol: missingVolume ? null : vol,
+    rv: Number.isFinite(rv) ? Math.round(rv * 100) / 100 : null, rvn };
 }
 const round = (x) => Math.round(x * 10000) / 10000;

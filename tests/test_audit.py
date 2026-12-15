@@ -73,3 +73,28 @@ def test_incomplete_history():
     assert data["hist"][-1]["d"] == data["asof"][5:] and data["hist"][-1]["score"] is None
     assert next(s for s in data["sectors"] if s["n"]=="科技")["d1"] is None
     json.dumps(data, allow_nan=False)
+
+
+def test_nonfinite_nq_and_correction(monkeypatch):
+    from kcdt import premarket
+    now = pd.Timestamp("2026-12-14 04:25", tz=NY)
+    ix = pd.date_range("2026-12-13 18:00", "2026-12-14 04:05", freq="5min", tz=NY)
+    bars = pd.DataFrame(dict(High=103., Low=99., Close=101., Volume=100.), index=ix)
+    bars.loc[ix[2],"High"] = np.inf
+    missing = nq.snapshot(bars,now)
+    assert missing["overnight"] is None and missing["gaps"]["overnight"] == 1
+    json.dumps(missing,allow_nan=False)
+    bars.loc[ix[2],"High"] = 103.
+    bars.loc[ix[3],"Volume"] = np.inf
+    data = {"nq":nq.snapshot(bars,now)}
+    assert "vwap" not in data["nq"]["overnight"]
+    bars.loc[ix[3],"Volume"] = 100.
+    monkeypatch.setattr(premarket,"_yf_bars",lambda *a: {"NQ=F":bars})
+    nq.update(data,now)
+    assert data["nq"]["revision"] == 1 and data["nq"]["overnight"]["vwap"] == 101.
+    nq.update(data,now)
+    assert data["nq"]["revision"] == 1
+    bars.loc[ix[-1],"Close"] = 102.
+    nq.update(data,now)
+    assert data["nq"]["revision"] == 2 and data["nq"]["last"] == 102.
+    json.dumps(data, allow_nan=False)

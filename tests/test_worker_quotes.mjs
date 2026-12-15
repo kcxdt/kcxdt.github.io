@@ -62,3 +62,20 @@ for(const [prior,after,today,day] of [
   assert.equal(pick(testBars([after,today],[105,110]),utc(today)+3600).prev,null);
 }
 assert.equal(pick(testBars(["11-27T17:55","11-27T18:10"],[100,104]),utc("11-27T19:00")).prevDay,"2026-11-27");
+
+const mixed = testBars(["12-14T14:30","12-14T14:55","12-14T14:40","12-14T14:40"],[100,150,107,102]);
+const snap = pick(mixed,utc("12-14T15:01"));
+assert.equal(snap.p,102);
+assert.equal(snap.x.vol,200);
+assert.equal(snap.x.hi,102);
+assert.equal(snap.x.vwap,101);
+assert.equal(snap.x.o,null);
+const late=testBars(["12-14T14:35","12-14T14:40"],[100,104]);
+late.indicators.quote[0].open=[97,100];
+late.indicators.quote[0].volume[1]=null;
+const x=pick(late,utc("12-14T15:01")).x;
+assert.equal(x.o,null);
+assert.equal(x.vwap,null);
+assert.equal(x.vol,null);
+assert.equal(pick(testBars(["12-14T14:35"],[Infinity]),utc("12-14T15:01")),null);
+console.log("worker dates, ordering and missing bar checks passed");

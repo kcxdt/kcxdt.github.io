@@ -22,3 +22,31 @@ const s={d50:0,pd50:0,above50:true,pabove50:false,pc:25};
 assert.ok(api.aboveMA(s,50));
 assert.ok(!api.aboveMA(api.yest(s),50));
 console.log('quote dates and screen checks passed');
+
+const quotes=new Function('D',[
+  'const LQ={},LIVE_ERRORS=new Map(),drawn={};',
+  part('const quoteRequests=', 'async function liveLoad'),
+  part('const newNqVersion=', 'let checkingVersion='),
+  part('function acceptNq(', 'async function refreshNq('),
+  'return {acceptQuote,LQ,LIVE_ERRORS,quoteRequests,acceptNq,newNqVersion}'
+].join('\n'))(D);
+const list={},detail={};
+quotes.quoteRequests.set('AAA',detail);
+quotes.acceptQuote('AAA',{...quote,x:{vwap:106}},detail);
+quotes.acceptQuote('AAA',quote,list);
+quotes.acceptQuote('AAA',null,list);
+assert.equal(quotes.LQ.AAA.x.vwap,106);
+assert.ok(!quotes.LIVE_ERRORS.has('AAA'));
+quotes.acceptQuote('AAA',null,detail);
+quotes.acceptQuote('AAA',quote,list);
+assert.ok(quotes.LIVE_ERRORS.has('AAA'));
+quotes.acceptQuote('AAA',{...quote,at:quote.at+300},detail);
+assert.equal(quotes.LQ.AAA.x,undefined);
+quotes.acceptQuote('AAA',quote,list);
+assert.equal(quotes.LQ.AAA.at,quote.at+300);
+D.nq={day:'2026-12-15',at:'2026-12-15T13:00:00Z',last:100,partial:{},revision:1};
+assert.ok(quotes.newNqVersion({nq_t:D.nq.at,nq_rev:2}));
+assert.ok(quotes.acceptNq({...D.nq,last:101,revision:2}));
+assert.ok(!quotes.acceptNq({...D.nq,last:100,revision:1}));
+assert.equal(D.nq.last,101);
+console.log('out of order responses and revisions passed');
