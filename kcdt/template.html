@@ -1790,7 +1790,7 @@ const PBIMG={}; let pbIO=null;
 const PBIMG_CLEAR=()=>{ for(const k in PBIMG) delete PBIMG[k] };
 function pbWatchImgs(){ pbIO&&pbIO.disconnect();
   pbIO=new IntersectionObserver(es=>es.forEach(async en=>{ if(!en.isIntersecting) return; const b=en.target; pbIO.unobserve(b);
-    const id=b.dataset.pbimg; try{ PBIMG[id]=PBIMG[id]||(await DB.get('pbimg',id)||{}).src; if(PBIMG[id]) b.querySelector('img').src=PBIMG[id] }catch(e){} }),{rootMargin:'600px'});
+    const id=b.dataset.pbimg, ctx=account(); try{ const src=PBIMG[id]||(await DB.get('pbimg',id)||{}).src; if(!ctx.valid()) return; PBIMG[id]=src; if(PBIMG[id]) b.querySelector('img').src=PBIMG[id] }catch(e){} }),{rootMargin:'600px'});
   $('v-playbook').querySelectorAll('[data-pbimg]').forEach(b=>pbIO.observe(b)) }
 const pbImport=`<label class="tog" style="cursor:pointer">匯入新日子<input type="file" id="pb-file" accept=".json,application/json" hidden></label>`;
 function pbDraw(){ const v=$('v-playbook');
@@ -1798,7 +1798,7 @@ function pbDraw(){ const v=$('v-playbook');
       <h2>NQ Gamma Playbook</h2><p class="muted">呢頁只限本人。用你嘅 Gmail 登入之後，先會由你個雲端帳戶讀取 playbook 同截圖；網站同 GitHub 入面冇任何 playbook 內容。</p>
       <button class="tog" type="button" onclick="$('login').click()">用 Gmail 登入</button></div>`; return }
   if(!PB){ v.innerHTML='<div class="panel muted" role="status">載入緊 NQ Playbook…</div>';
-    DB.all('playbook').then(a=>{PB=a.sort((x,y)=>y.id.localeCompare(x.id)); pbDraw()}).catch(()=>{v.innerHTML='<div class="panel">NQ Playbook 載入唔到，遲啲再試。</div>'}); return }
+    const ctx=account('playbook'); ctx.all('playbook').then(a=>{if(!ctx.valid()) return; PB=a.sort((x,y)=>y.id.localeCompare(x.id)); pbDraw()}).catch(()=>{if(ctx.valid()) v.innerHTML='<div class="panel">NQ Playbook 載入唔到，遲啲再試。</div>'}); return }
   const D=PB, L=D.filter(pbMatch);
   v.innerHTML=`<header class="pb-head"><div><h2>NQ Gamma Playbook</h2><p class="muted small">每日盤前 bias 同結果。撳圖睇大。${D.length?`最新 ${pbDate(D[0])}`:''} · 只有你睇到 ${pbImport}</p><p class="small" id="pb-msg" role="status"></p></div>${pbStats(L,pbFilt)}</header>
     ${D.length?`<div class="pb-rail"><div class="controls">${pbStrategies.map(k=>`<button class="tog" data-pbf="${k}" aria-pressed="${k===pbFilt}">${k}</button>`).join('')}</div>
@@ -1806,10 +1806,10 @@ function pbDraw(){ const v=$('v-playbook');
     ${L.length?L.map(pbCard).join(''):'<p class="muted">呢個篩選冇日子。</p>'}`:'<div class="panel muted">未有日子。撳「匯入新日子」揀 Claude 俾你嘅 playbook 檔案。</div>'}`;
   v.querySelectorAll('[data-pbf]').forEach(b=>b.onclick=()=>{pbFilt=pbFilt===b.dataset.pbf?'all':b.dataset.pbf; pbDraw()});
   v.querySelectorAll('[data-pbj]').forEach(a=>a.onclick=e=>{e.preventDefault(); $('pb'+a.dataset.pbj).scrollIntoView({behavior:'smooth'})});
-  $('pb-file').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const m=$('pb-msg');
+  $('pb-file').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const m=$('pb-msg'), ctx=account();
     try{ const j=JSON.parse(await f.text()); let n=0;
-      for(const [id,src] of Object.entries(j.imgs||{})){ m.textContent=`上載緊截圖 ${++n}／${Object.keys(j.imgs).length}…`; await DB.put('pbimg',{id,src}); PBIMG[id]=src }
-      for(const d of j.days||[]) await DB.put('playbook',{...d, upd:Date.now()});
+      for(const [id,src] of Object.entries(j.imgs||{})){ m.textContent=`上載緊截圖 ${++n}／${Object.keys(j.imgs).length}…`; await ctx.put('pbimg',{id,src}); PBIMG[id]=src }
+      for(const d of j.days||[]) await ctx.put('playbook',{...d, upd:Date.now()});
       PB=null; pbDraw(); setTimeout(()=>{ if($('pb-msg')) $('pb-msg').textContent=`已匯入 ${(j.days||[]).length} 日、${n} 張截圖` },300) }
     catch(err){ m.textContent='匯入唔到：'+(err.message||err) } };
   pbWatchImgs();
@@ -2627,7 +2627,21 @@ const LocalDB = {
   async all(col){return Store.get(col,[])},
   async put(col,rec){const a=Store.get(col,[]), i=a.findIndex(x=>x.id===rec.id); i<0?a.push(rec):a[i]=rec; Store.set(col,a); if(JSON.stringify(Store.get(col,[]))!==JSON.stringify(a)) throw new Error('full')},
   async del(col,id){Store.set(col,Store.get(col,[]).filter(x=>x.id!==id))}};
-let DB = LocalDB;
+let DB = LocalDB, authEpoch=0;
+const reads=new Map();
+// Pin each asynchronous operation to the account which started it.
+function account(key){
+  const db=DB, epoch=authEpoch, token={};
+  if(key) reads.set(key,token);
+  const valid=()=>db===DB && epoch===authEpoch && (!key || reads.get(key)===token);
+  const run=async(method,...args)=>{
+    if(!valid()) throw Error('account changed');
+    const value=await db[method](...args);
+    if(!valid()) throw Error('account changed');
+    return value;
+  };
+  return {valid,all:c=>run('all',c),put:(c,r)=>run('put',c,r),del:(c,id)=>run('del',c,id)};
+}
 // true until Firebase says whether someone is signed in, so pages say 讀取緊 instead of 呢部機／未有紀錄 for that second
 let AUTH_WAIT = true;
 function loadErr(id, on, text, retry){ const e=$(id); e.hidden=!on; if(!on) return;
@@ -2643,10 +2657,11 @@ const FB_CONFIG = { // KC's Firebase web app (public identifiers, not secrets; a
 const FB_SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 // signed out (by the person, or the session ended): nothing of the account stays on screen
 function authSignedOut(){ PBIMG_CLEAR();
+  if(drawn.playbook) $('v-playbook').replaceChildren();
   if(DRAW.journal.done){ ['j-cl','j-pf','j-xl','j-img'].forEach(id=>{ const d=$(id); if(d&&d.open) d.close() }); jReset() }
   $('wlpick').hidden=true; if(DRAW.screener.done){ $('pre-name').value='' } }
 // Firebase never answered (blocked script, no network): carry on with this browser's copy
-function authGiveUp(){ if(!AUTH_WAIT) return; AUTH_WAIT=false; if(DRAW.journal.done) jReload(); if(DRAW.screener.done) drawPre(); wlReload() }
+function authGiveUp(){ if(authEpoch || !AUTH_WAIT) return; AUTH_WAIT=false; if(DRAW.journal.done) jReload(); if(DRAW.screener.done) drawPre(); wlReload() }
 async function initLogin(){
   if(!FB_CONFIG){ authGiveUp(); return }
   setTimeout(authGiveUp, 15000);
@@ -2663,8 +2678,18 @@ async function initLogin(){
   // a sign-in that came back from the Google page (the popup-blocked route): show why if it failed
   A.getRedirectResult(auth).catch(e=>wlMsg(LOGIN_ERR[e.code]||`登入唔到（${e.code||e.message}）`));
   A.onAuthStateChanged(auth, async user=>{
-    AUTH_WAIT=false;
-    if(!user){ const was=DB!==LocalDB; DB=LocalDB; $('login-who').textContent=''; if(was) authSignedOut(); btn.textContent='用 Gmail 登入'; btn.title=''; $('side-name').textContent='未登入'; $('side-sub').textContent='紀錄存喺呢部機'; $('side-sub').classList.add('local'); $('side-av').textContent='KC'; }
+    const epoch=++authEpoch, switched=DB!==LocalDB;
+    AUTH_WAIT=!!user;
+    if(switched || user){
+      TR=[]; WL=new Map(); WLISTS=WL_DEF.map(l=>({...l})); PRE=[]; PB=null; JO_OK=false; JX=null;
+      JO={strat:[...JO_DEF.strat],mood:[...JO_DEF.mood]};
+      if(switched) authSignedOut();
+      if(DRAW.screener.done) drawPre();
+      if(DRAW.journal.done){ jRender(); joDraw() }
+      if(DRAW.screener.done) $('pre').value='';
+      wlStars(); if(drawn.watch) drawWatch();
+    }
+    if(!user){ DB=LocalDB; $('login-who').textContent=''; btn.textContent='用 Gmail 登入'; btn.title=''; $('side-name').textContent='未登入'; $('side-sub').textContent='紀錄存喺呢部機'; $('side-sub').classList.add('local'); $('side-av').textContent='KC'; }
     else {
       const col=c=>F.collection(fs,'users',user.uid,c);
       DB={ where:`儲存位置：雲端帳戶 · ${user.email}`,
@@ -2675,12 +2700,18 @@ async function initLogin(){
       btn.textContent='登出'; btn.title=user.email; $('login-who').textContent=user.email||'';
       { const nm=user.displayName||String(user.email||'').split('@')[0]||'已登入'; $('side-name').textContent=nm; $('side-sub').textContent='已登入 · 雲端同步'; $('side-sub').classList.remove('local'); $('side-av').textContent=nm.slice(0,2).toUpperCase(); }
       // first sign-in on this browser: move what was saved here into the account
+      const dest=account();
       let moved=0;
       for(const c of ['trades','presets','watch']){ const mine=await LocalDB.all(c); if(!mine.length) continue;
-        try{ const have=new Map((await DB.all(c)).map(x=>[x.id,x]));
+        try{ const have=new Map((await dest.all(c)).map(x=>[x.id,x]));
           // same record on both sides (edited offline after an earlier sign-in): keep the newer edit
-          for(const r of mine){ const o=have.get(r.id); if(!o || (r.upd||0)>(o.upd||0)){await DB.put(c,r); moved++} }
-          Store.set(c,[]) }catch(e){ console.warn('could not move', c, e) } }
+          for(const r of mine){ const o=have.get(r.id); if(!o || (r.upd||0)>(o.upd||0)){await dest.put(c,r); moved++} }
+          if(!dest.valid()) return;
+          const copied=new Map(mine.map(r=>[r.id,JSON.stringify(r)]));
+          Store.set(c,Store.get(c,[]).filter(r=>copied.get(r.id)!==JSON.stringify(r)))
+        }catch(e){ if(!dest.valid()) return; console.warn('could not move', c, e) } }
+      if(epoch!==authEpoch) return;
+      AUTH_WAIT=false;
       if(moved) $('loginmsg').textContent=`已將呢部機 ${moved} 項紀錄搬咗上你個帳戶`;
     }
     PB=null; if(drawn.playbook) pbDraw();
@@ -2765,7 +2796,7 @@ function drawCF(){
 }
 // 我的預設: DB 'presets' rows {id: name, on, cf, g3x}
 let PRE=[];
-async function drawPre(sel=$('pre').value){ if(AUTH_WAIT){ PRE=[] } else try{ PRE=await DB.all('presets') }catch(e){ PRE=[]; preMsg('我的預設讀取唔到，遲啲 reload 再試') }
+async function drawPre(sel=$('pre').value){ const ctx=account('presets'); if(AUTH_WAIT){ PRE=[] } else try{ const rows=await ctx.all('presets'); if(!ctx.valid()) return; PRE=rows }catch(e){ if(!ctx.valid()) return; PRE=[]; preMsg('我的預設讀取唔到，遲啲 reload 再試') }
   $('pre').innerHTML='<option value="">我的預設…</option>'+PRE.map(p=>p.id).sort().map(n=>`<option${n===sel?' selected':''}>${esc(n)}</option>`).join('');
   $('pre-del').hidden=!PRE.some(p=>p.id===sel)}
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -2834,8 +2865,8 @@ const WST={watch:'觀察中',break:'等突破',hold:'持倉中'}, WLN_MAX=20, WL
 let WL=new Map(), wlFilter='all', WLISTS=WL_DEF, wlList='all', wlEdit=null, WL_ERR=false;
 const wlLs = r => (r.ls&&r.ls.length?r.ls:[WLISTS[0].id]).filter(id=>WLISTS.some(l=>l.id===id));
 // save one list (and the default one too while it only exists on the page, so stocks in it keep their list)
-async function wlSaveList(l){ if(!l.saved && l.id!==WL_DEF[0].id && !WLISTS[0].saved && WLISTS[0].id===WL_DEF[0].id) await wlSaveList(WLISTS[0]);
-  await DB.put('watch',{id:'_l_'+l.id, n:l.n, o:l.o??WLISTS.indexOf(l), upd:Date.now()}); l.saved=true }
+async function wlSaveList(l){ const ctx=account(); if(!l.saved && l.id!==WL_DEF[0].id && !WLISTS[0].saved && WLISTS[0].id===WL_DEF[0].id) await wlSaveList(WLISTS[0]);
+  await ctx.put('watch',{id:'_l_'+l.id, n:l.n, o:l.o??WLISTS.indexOf(l), upd:Date.now()}); l.saved=true }
 const wlNotReady = () => { if(!WL_ERR) return false; wlMsg('自選清單未讀到，請先撳「重試」'); return true };
 const star = t => `<button class="star" data-w="${t}" aria-pressed="${WL.has(t)}" title="${WL.has(t)?'喺自選清單（撳一下移除）':'加入自選清單'}" aria-label="${WL.has(t)?'移除自選':'加入自選'} ${t}">${WL.has(t)?'★':'☆'}</button>`;
 function wlMsg(t){ const e=$('toast'); e.textContent=t; e.hidden=false; clearTimeout(wlMsg.t); wlMsg.t=setTimeout(()=>e.hidden=true,3500) }
@@ -2843,23 +2874,24 @@ function wlStars(){ document.querySelectorAll('.star[data-w]').forEach(b=>{const
   b.title=on?'喺自選清單（撳一下移除）':'加入自選清單'; b.setAttribute('aria-label',`${on?'移除自選':'加入自選'} ${t}`)});
   const ws=$('s-wl'); if(ws) ws.textContent=WL.has(ws.dataset.w)?'★ 已喺自選（撳一下移除）':'☆ 加入自選';
   $('side-wl').textContent=WL.size; drawStamps(); if(drawn.overview) DRAW.overview() }  // sidebar count and the 今日總覽 list follow every change
-async function wlReload(){ if(AUTH_WAIT){ wlStars(); if(drawn.watch) drawWatch(); return }
-  try{ const rows=await DB.all('watch'), m=rows.find(r=>r.id==='_lists');
+async function wlReload(){ const ctx=account('watch'); if(AUTH_WAIT){ wlStars(); if(drawn.watch) drawWatch(); return }
+  try{ const rows=await ctx.all('watch'); if(!ctx.valid()) return; const m=rows.find(r=>r.id==='_lists');
     let ls=rows.filter(r=>String(r.id).startsWith('_l_')).map(r=>({id:r.id.slice(3), n:r.n, o:r.o??0, saved:true}));
     if(m&&m.lists){ // older single-row save: move each list into its own row, then drop the old row
-      for(const [i,l] of m.lists.entries()) if(!ls.some(x=>x.id===l.id)){ const x={id:l.id, n:l.n, o:i}; await DB.put('watch',{id:'_l_'+l.id, n:l.n, o:i, upd:Date.now()}); x.saved=true; ls.push(x) }
-      await DB.del('watch','_lists') }
+      for(const [i,l] of m.lists.entries()) if(!ls.some(x=>x.id===l.id)){ const x={id:l.id, n:l.n, o:i}; await ctx.put('watch',{id:'_l_'+l.id, n:l.n, o:i, upd:Date.now()}); x.saved=true; ls.push(x) }
+      await ctx.del('watch','_lists') }
+    if(!ctx.valid()) return;
     ls.sort((a,b)=>a.o-b.o||a.id.localeCompare(b.id));
     WLISTS=ls.length?ls:WL_DEF.map(l=>({...l})); WL=new Map(rows.filter(r=>!String(r.id).startsWith('_')).map(r=>[r.id,r])); WL_ERR=false }
-  catch(e){ console.warn('watchlist read failed', e); WL_ERR=true; WL=new Map(); WLISTS=WL_DEF.map(l=>({...l})); wlMsg('自選清單讀取唔到（網絡問題？），去「自選清單」撳重試') }
+  catch(e){ if(!ctx.valid()) return; console.warn('watchlist read failed', e); WL_ERR=true; WL=new Map(); WLISTS=WL_DEF.map(l=>({...l})); wlMsg('自選清單讀取唔到（網絡問題？），去「自選清單」撳重試') }
   if(!WLISTS.some(l=>l.id===wlList)) wlList='all';
   wlStars(); if(drawn.watch) drawWatch(); if(drawn.ideas && chgScope==='wl') drawChanges(); if(drawn.market) briefWatch() }
-async function wlPut(r){ r={...r, upd:Date.now()}; try{ await DB.put('watch',r); WL.set(r.id,r); return true }
+async function wlPut(r){ r={...r, upd:Date.now()}; try{ const ctx=account(); await ctx.put('watch',r); if(!ctx.valid()) return false; WL.set(r.id,r); return true }
   catch(e){ wlMsg(DB===LocalDB?'自選清單儲唔到：瀏覽器空間滿咗':'自選清單儲唔到雲端，遲啲再試'); return false } }
 async function wlToggle(t, btn){
   if(wlNotReady()) return;
   if(WLISTS.length>1 && btn) return wlPick(t, btn);
-  if(WL.has(t)){ try{ await DB.del('watch',t); WL.delete(t) }catch(e){ wlMsg('刪唔到，遲啲再試') } }
+  if(WL.has(t)){ try{ await account().del('watch',t); WL.delete(t) }catch(e){ wlMsg('刪唔到，遲啲再試') } }
   else if(WL.size>=WL_MAX) wlMsg(`自選清單最多 ${WL_MAX} 隻，請先移除啲唔再留意嘅`);
   else if(await wlPut({id:t, st:'watch', note:'', added:ymd(nyNow()), ls:[WLISTS[0].id]})) wlMsg(`${t} 已加入「${WLISTS[0].n}」（觀察中，${WL.size} / ${WL_MAX} 隻）`);
   wlStars(); if(drawn.watch) drawWatch(); if(drawn.ideas && chgScope==='wl') drawChanges();
@@ -2874,7 +2906,7 @@ function wlPick(t, btn){
   box.style.left=Math.max(8,Math.min(a.left, innerWidth-w-8))+'px'; box.style.top=(a.bottom+6+h>innerHeight?Math.max(8,a.top-h-6):a.bottom+6)+'px';
   box.querySelectorAll('input').forEach(c=>c.onchange=async()=>{
     const ls=[...box.querySelectorAll('input:checked')].map(x=>x.value), cur=WL.get(t);
-    if(!ls.length){ if(cur){ try{ await DB.del('watch',t); WL.delete(t); wlMsg(`${t} 已移除`) }catch(e){ wlMsg('刪唔到，遲啲再試') } } }
+    if(!ls.length){ if(cur){ try{ await account().del('watch',t); WL.delete(t); wlMsg(`${t} 已移除`) }catch(e){ wlMsg('刪唔到，遲啲再試') } } }
     else if(cur) await wlPut({...cur, ls});
     else if(WL.size>=WL_MAX){ c.checked=false; wlMsg(`自選股最多 ${WL_MAX} 隻，請先移除啲唔再留意嘅`); return }
     else await wlPut({id:t, st:'watch', note:'', added:ymd(nyNow()), ls});
@@ -2898,18 +2930,18 @@ function drawLists(all){
   if($('wln-ok')) $('wln-ok').onclick=async()=>{const n=$('wln-name').value.trim(); if(!n){wlMsg('先改個名');return}
     if(WLISTS.some(l=>l.n===n && !(wlEdit==='ren'&&l.id===wlList))){wlMsg('已經有同名清單');return}
     if(wlNotReady()) return;
-    const keep=WLISTS; let l;
+    const ctx=account(), keep=WLISTS; let l;
     if(wlEdit==='new'){ l={id:'l'+Date.now().toString(36), n, o:Math.max(0,...WLISTS.map(x=>x.o??0))+1}; WLISTS=[...WLISTS,l]; wlList=l.id }
     else { l={...WLISTS.find(x=>x.id===wlList), n}; WLISTS=WLISTS.map(x=>x.id===wlList?l:x) }
-    try{ await wlSaveList(l); wlMsg(wlEdit==='new'?`已建立「${n}」：去選股器、機會頁或者個股頁撳 ☆ 加股票`:'已改名') }catch(e){ WLISTS=keep; wlMsg('儲唔到，遲啲再試') }
+    try{ await wlSaveList(l); wlMsg(wlEdit==='new'?`已建立「${n}」：去選股器、機會頁或者個股頁撳 ☆ 加股票`:'已改名') }catch(e){ if(!ctx.valid()) return; WLISTS=keep; wlMsg('儲唔到，遲啲再試') }
     wlEdit=null; drawWatch()};
   if($('wln-del')) $('wln-del').onclick=async()=>{ if(wlNotReady()) return; if(wlEdit!=='del'){go('del');return}
-    const id=wlList, keep=WLISTS; WLISTS=WLISTS.filter(l=>l.id!==id);
+    const ctx=account(), id=wlList, keep=WLISTS; WLISTS=WLISTS.filter(l=>l.id!==id);
     try{ if(!WLISTS[0].saved) await wlSaveList(WLISTS[0]);  // the list left first must be a saved row, or it falls back to 我的自選
-      await DB.del('watch','_l_'+id);
-      for(const r of [...WL.values()]){ const ls=(r.ls&&r.ls.length?r.ls:[keep[0].id]); if(!ls.includes(id)) continue;
-        const left=ls.filter(x=>x!==id); if(left.length) await wlPut({...r, ls:left}); else { await DB.del('watch',r.id); WL.delete(r.id) } }
-      wlMsg('已刪除清單') }catch(e){ WLISTS=keep; wlMsg('刪唔到，遲啲再試') }
+      await ctx.del('watch','_l_'+id);
+      for(const r of [...WL.values()]){ if(!ctx.valid()) return; const ls=(r.ls&&r.ls.length?r.ls:[keep[0].id]); if(!ls.includes(id)) continue;
+        const left=ls.filter(x=>x!==id); if(left.length) await wlPut({...r, ls:left}); else { await ctx.del('watch',r.id); WL.delete(r.id) } }
+      wlMsg('已刪除清單') }catch(e){ if(!ctx.valid()) return; WLISTS=keep; wlMsg('刪唔到，遲啲再試') }
     wlList='all'; wlEdit=null; wlStars(); drawWatch()};
 }
 function drawWatch(){
@@ -3447,7 +3479,7 @@ const num = v => v===''||v==null?null:+v;
 const days = (a,b) => Math.round((new Date(b+'T12:00:00')-new Date(a+'T12:00:00'))/864e5);
 const wavg = a => { const q=a.reduce((s,x)=>s+(x.q||0),0); return q?a.reduce((s,x)=>s+(x.q||0)*x.p,0)/q:null };
 const legs = t => t.fills&&t.fills.length ? {ins:t.fills.filter(x=>x.a==='in'), outs:t.fills.filter(x=>x.a==='out')}
-  : {ins:[{d:t.open,tm:t.otime,q:t.qty,p:t.buy}], outs:t.sell!=null?[{d:t.close,tm:t.ctime,q:t.qty,p:t.sell}]:[]};
+  : {ins:[{a:'in',d:t.open,tm:t.otime,q:t.qty,p:t.buy}], outs:t.sell!=null?[{a:'out',d:t.close,tm:t.ctime,q:t.qty,p:t.sell}]:[]};
 // Entry time in New York (the trade's times were typed in Hong Kong or New York time)
 function nyTime(d, tm, tz){ if(!d||!tm) return null; if(tz==='NY') return tm;
   return new Date(`${d}T${tm}:00+08:00`).toLocaleTimeString('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}) }
@@ -3456,32 +3488,71 @@ const OSESS={pre:'盤前',reg:'盤中',post:'盤後',night:'夜盤'};
 const sessAt = ny => !ny?'':ny<'04:00'?'night':ny<'09:30'?'pre':ny<'16:00'?'reg':ny<'20:00'?'post':'night';
 const sessKey = t => OSESS[t.osess]?t.osess:sessAt(nyTime(t.open, t.otime, t.tz));
 const SESS = t => OSESS[sessKey(t)]||'未填時段';
+const jQty=x=>+x.toFixed(9);
+const jMoney=x=>Number.isFinite(x)?Math.sign(x)*Math.round((Math.abs(x)+Number.EPSILON*Math.max(1,Math.abs(x))*4)*100)/100:null;
+const validQty=(q,fut)=>Number.isFinite(q)&&q>0&&jQty(q)>0&&(!fut||Number.isSafeInteger(q));
+const jNYClock=new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function jInstant(d,tm,tz){
+  const wall=Date.parse(d+'T'+(tm||'00:00')+':00Z');
+  if(!Number.isFinite(wall)) return NaN;
+  if(tz!=='NY') return wall-8*3600000;
+  // Resolve the actual offset for this date. Repeated fall times use the earlier occurrence.
+  for(const h of [4,5]){
+    const ms=wall+h*3600000;
+    if(jNYClock.format(ms)===(tm||'00:00')) return ms;
+  }
+  return NaN;
+}
+function closedOrder(rows){
+  const time=new Map(rows.map(t=>[t,jInstant(t.close,t.ctime,t.tz)]));
+  return [...rows].sort((a,b)=>time.get(a)-time.get(b)||String(a.id).localeCompare(String(b.id)));
+}
+function jLedger(fills,fut){
+  let qty=0, avg=0, gross=0, entered=0, exited=0;
+  const untimed=new Set(fills.filter(x=>!x.tm).map(x=>x.d));
+  // Without every intraday time, keep the user's fill order within that day.
+  for(const x of [...fills].sort((a,b)=>String(a.d).localeCompare(String(b.d))||(!untimed.has(a.d)?a.tm.localeCompare(b.tm):0))){
+    if(!validQty(x.q,fut)||!Number.isFinite(x.p)||x.p<=0||!x.d) return null;
+    const q=jQty(x.q);
+    if(x.a==='in'){
+      const next=jQty(qty+q);
+      avg=(avg*qty+x.p*q)/next;
+      qty=next; entered=jQty(entered+q);
+    }else if(x.a==='out' && q<=qty){
+      gross+=(x.p-avg)*q; qty=jQty(qty-q); exited=jQty(exited+q);
+    }else return null;
+  }
+  return entered?{qty,avg,gross,entered,exited}:null;
+}
 function calc(t){
-  const fut=t.mkt==='fut', mult=fut?(t.mult||20):1, dir=t.side==='S'?-1:1, {ins,outs}=legs(t), fee=t.fee||0;
+  const fut=t.mkt==='fut', mult=fut?(t.mult==null?JX_MULT[futRoot(t.sym)]??null:Number.isFinite(t.mult)&&t.mult>0?t.mult:null):1, dir=t.side==='S'?-1:1, {ins,outs}=legs(t), fee=t.fee||0;
   // 交易計劃: nothing has traded yet, so no position, no P&L and no part in any statistic
   if(t.plan) return {...t, fut, mult, dir, isPlan:true, isOpen:false, qIn:t.qty||0, qOut:0, openQ:0, pin:t.buy, pout:null,
-    cost:t.buy!=null&&t.qty?t.buy*t.qty*mult:null, rev:null, pl:null, realized:0, plp:null, R:null, hold:0, holdD:-1, holdTxt:'—',
-    risk:t.risk||(t.sl&&t.buy!=null&&t.qty?Math.abs(t.buy-t.sl)*t.qty*mult:null), sess:'交易計劃',
+    cost:mult&&t.buy!=null&&t.qty?t.buy*t.qty*mult:null, rev:null, pl:null, realized:0, plp:null, R:null, hold:0, holdD:-1, holdTxt:'—',
+    risk:t.risk||(mult&&t.sl&&t.buy!=null&&t.qty?Math.abs(t.buy-t.sl)*t.qty*mult:null), sess:'交易計劃',
     tpp:t.tp&&t.buy?(t.tp/t.buy-1)*100:null, slp:t.sl&&t.buy?(t.sl/t.buy-1)*100:null};
-  const qIn=ins.reduce((s,x)=>s+(x.q||0),0), qOut=Math.min(qIn,outs.reduce((s,x)=>s+(x.q||0),0)), openQ=qIn-qOut;
-  const pin=wavg(ins), pout=wavg(outs), live=!fut&&openQ>0&&BY[t.sym]?BY[t.sym].c:null, isOpen=openQ>0;
-  const realized=qOut&&pin!=null&&pout!=null?dir*(pout-pin)*qOut*mult:0, floating=openQ>0&&live!=null?dir*(live-pin)*openQ*mult:null;
-  const pl = isOpen&&floating==null&&!qOut ? null : realized+(floating||0)-fee;
-  const cost = pin==null?null:pin*qIn*mult;
-  const rev = (qOut&&pout!=null?pout*qOut*mult:0)+(live!=null?live*openQ*mult:0) || null;
-  const risk = t.risk || (t.sl&&pin!=null?Math.abs(pin-t.sl)*qIn*mult:null);
+  const book=jLedger(t.fills?.length?t.fills:[...ins,...outs],fut);
+  const qIn=book?.entered??0, qOut=book?.exited??0, openQ=book?.qty??0;
+  const pin=openQ?book.avg:wavg(ins), pout=wavg(outs), live=!fut&&openQ>0?BY[t.sym]?.c:null, isOpen=openQ>0;
+  const valid=!!book && mult!=null && Number.isFinite(fee);
+  const realized=valid?dir*book.gross*mult:null;
+  const floating=openQ>0&&live!=null?dir*(live-pin)*openQ*mult:null;
+  const pl=!valid || (isOpen&&floating==null&&!qOut)?null:jMoney(realized+(floating??0)-fee);
+  const cost=valid?wavg(ins)*qIn*mult:null;
+  const rev=valid?((qOut&&pout!=null?pout*qOut*mult:0)+(live!=null?live*openQ*mult:0) || null):null;
+  const risk=t.risk || (valid&&t.sl&&pin!=null?Math.abs(pin-t.sl)*qIn*mult:null);
   // with both times, holds under 2 days are shown in minutes / hours (an overnight NQ trade is 3 小時, not 1 日)
   const mins = !isOpen && t.close && t.otime && t.ctime ? Math.round((Date.parse(`${t.close}T${t.ctime}:00Z`)-Date.parse(`${t.open}T${t.otime}:00Z`))/6e4) : null;
   const hold = days(t.open, t.close || ymd(nyNow()));
   return {...t, fut, mult, dir, qIn, qOut, openQ, pin, pout, cost, rev, pl, realized, plp:pl==null||!cost?null:pl/cost*100, isOpen, risk,
-    R: pl!=null&&risk&&!isOpen?pl/risk:null, hold, holdD: mins!=null&&mins>=0&&mins<2880?mins/1440:hold, holdTxt: mins!=null&&mins>=0&&mins<2880?(mins<60?`${mins} 分鐘`:`${Math.floor(mins/60)} 小時${mins%60?` ${mins%60} 分`:''}`):`${hold} 日`,
+    R: pl!=null&&risk>0&&!isOpen?pl/risk:null, hold, holdD: mins!=null&&mins>=0&&mins<2880?mins/1440:hold, holdTxt: mins!=null&&mins>=0&&mins<2880?(mins<60?`${mins} 分鐘`:`${Math.floor(mins/60)} 小時${mins%60?` ${mins%60} 分`:''}`):`${hold} 日`,
     sess: SESS(t), tpp: t.tp&&pin?(t.tp/pin-1)*100:null, slp: t.sl&&pin?(t.sl/pin-1)*100:null};
 }
 const usd = (x,d=2) => x==null?'—':(x<0?'-':'')+'$'+f(Math.abs(x),d);
 const px = (t,x) => x==null?'—':t.fut?f(x,2):usd(x);  // futures prices are index points
 const MON = '一二三四五六七八九十'.split('').concat(['十一','十二']);
 const SIDE = {L:'Long',S:'Short'};
-function maxDD(list){ let cum=0, peak=0, dd=0; list.forEach(t=>{cum+=t.pl; peak=Math.max(peak,cum); dd=Math.max(dd,peak-cum)}); return dd }
+function maxDD(list){ let cum=0, peak=0, dd=0; list.forEach(t=>{cum+=Math.round(t.pl*100); peak=Math.max(peak,cum); dd=Math.max(dd,peak-cum)}); return dd/100 }
 function jBucket(t){
   const time=nyTime(t.open,t.otime,t.tz);
   if(!time)return '時間未填';
@@ -3499,7 +3570,7 @@ function jStats(done){
   $('js-by').innerHTML=JSBY.map(([k,l])=>`<button class="tog" data-k="${k}" aria-pressed="${k===jsBy}">按${l}</button>`).join('');
   $('js-by').querySelectorAll('button').forEach(b=>b.onclick=()=>{jsBy=b.dataset.k;jRender()});
   $('js-h').textContent=by[1];
-  const order=[...done].sort((a,b)=>((a.close||'')+(a.ctime||'')).localeCompare((b.close||'')+(b.ctime||'')));
+  const order=closedOrder(done);
   order.forEach(t=>(groups[by[2](t)]=groups[by[2](t)]||[]).push(t));
   const row=(name,g)=>{ const w=g.filter(t=>t.pl>0).length, tot=g.reduce((s,t)=>s+t.pl,0), rs=g.filter(t=>t.R!=null);
     return `<tr><td>${esc(name)}</td><td class="r num">${g.length}${g.length<10?' <span class="muted small">少</span>':''}</td><td class="r num">${f(w/g.length*100,0)}%</td>
@@ -3524,7 +3595,7 @@ function jFutCells(t){ const pr=t.tp&&t.sl&&t.pin!=null&&t.pin!==t.sl?Math.abs(t
     <td><div style="display:flex;gap:4px">${(t.shots||[]).map((s,i)=>`<img src="${s}" alt="截圖 ${i+1}" data-big="1">`).join('')}</div></td></tr>` }
 function jRender(){
   const rows = TR.map(calc).sort((a,b)=>(a.open+(a.otime||'')+(a.close||'')).localeCompare(b.open+(b.otime||'')+(b.close||'')));
-  let cum = 0, month = '';
+  let month = '';
   // No records yet: one clear start (記低第一單／匯入舊紀錄) instead of a row of empty statistics (KC 11-13)
   const none=!TR.length; $('j-empty').hidden=!none; $('j-stats').hidden=none; $('js-sec').hidden=none;
   jFilterOpts(rows);
@@ -3543,7 +3614,9 @@ function jRender(){
     $('jf-sum').colSpan = hr.cells.length-4 }
   const NC = hr.cells.length;
   // 累計盈虧 runs over the trades shown, so a filter (e.g. PLTR) shows that stock's own running total
-  $('jbody').innerHTML = shown.map(t=>{ if(!t.isOpen && t.pl!=null) cum += t.pl;
+  const running=new Map(); let balance=0;
+  for(const t of closedOrder(shown.filter(t=>!t.isOpen&&t.pl!=null))) running.set(t,balance=jMoney(balance+t.pl));
+  $('jbody').innerHTML = shown.map(t=>{ const cum=running.get(t)??null;
     const m = t.open.slice(0,7), head = m!==month ? `<tr class="grp"><td colspan="${NC}">${m.slice(0,4)} 年${MON[+m.slice(5)-1]}月</td></tr>` : ''; month = m;
     return head + `<tr data-id="${t.id}" class="${t.isOpen?'open':t.isPlan?'open plan':''}"><td><b>${esc(t.sym)}</b>${t.fut?` <span class="badge">期貨${t.cm?' '+esc(t.cm):''}</span>`:''}</td>
       <td class="small ${t.side==='S'?'down':'up'}">${SIDE[t.side]||'Long'}${jSideOdd(t)?` <span class="badge warnb" title="${esc(t.sym)} 係反向 ETF：買入佢應該記 Long">方向？</span>`:''}</td>
@@ -3569,7 +3642,7 @@ function jRender(){
     stat('累計盈虧', (tot=>`<span class="${cls(tot)}">${usd(tot)}</span>`)(done.reduce((a,t)=>a+t.pl,0))), stat('平均賺', `<span class="up">${usd(aw)}</span>`),
     stat('平均蝕', `<span class="down">${usd(al)}</span>`), stat('盈虧比', aw!=null&&al?f(aw/-al,2):'—'),
     stat('平均 R', rs.length?`<span class="${cls(rs.reduce((s,t)=>s+t.R,0))}">${sgn(rs.reduce((s,t)=>s+t.R,0)/rs.length,2)}R</span> <span class="muted small">(${rs.length} 單)</span>`:'—'),
-    stat('最大回撤', `<span class="down">${usd(-maxDD([...done].sort((a,b)=>((a.close||'')+(a.ctime||'')).localeCompare((b.close||'')+(b.ctime||'')))))}</span>`),
+    stat('最大回撤', `<span class="down">${usd(-maxDD(closedOrder(done)))}</span>`),
     stat('平均持倉', done.length?f(done.reduce((s,t)=>s+t.hold,0)/done.length,0)+' 日':'—'), stat('未平倉', `${shown.filter(t=>t.isOpen).length} 單`),
     stat('每單期望值', done.length?usd(avg(done)):'—'),
     stat('Profit Factor',loss.length?f(win.reduce((a,t)=>a+t.pl,0)/-loss.reduce((a,t)=>a+t.pl,0),2):'—'),
@@ -3587,19 +3660,20 @@ function jCloseOpen(id){ const t=TR.find(x=>x.id===id); if(!t) return; const c=c
   F.d.value=ymd(nyNow()); F.tm.value=''; F.p.value=live!=null?live:''; F.q.value=c.openQ; F.q.max=c.openQ; F.fee.value=0; F.why.value=t.why_out||'';
   $('jc-msg').textContent=''; jcPrev(); $('j-cl').showModal() }
 function jcPrev(){ const t=TR.find(x=>x.id===jcId); if(!t) return; const c=calc(t), F=$('jcf').elements, p=num(F.p.value), q=num(F.q.value);
-  $('jc-prev').innerHTML = p!=null&&q>0&&c.pin!=null ? (()=>{ const pl=c.dir*(p-c.pin)*q*c.mult-(num(F.fee.value)||0);
+  $('jc-prev').innerHTML = p>0&&validQty(q,c.fut)&&c.pin!=null&&c.mult ? (()=>{ const pl=jMoney(c.dir*(p-c.pin)*q*c.mult-(num(F.fee.value)||0));
     return `呢次平倉盈虧（扣呢次手續費，未扣開倉手續費）：<b class="num ${cls(pl)}">${usd(pl)}</b>${q<c.openQ?` · 平倉後仲有 ${f(c.openQ-q,0)} 未平`:''}` })() : '' }
 async function jcSave(){ const t=TR.find(x=>x.id===jcId); if(!t) return; const c=calc(t), F=$('jcf').elements, M=x=>$('jc-msg').textContent=x;
   const d=F.d.value, tm=F.tm.value, p=num(F.p.value), q=num(F.q.value), fee=num(F.fee.value)||0;
-  if(!d||p==null||!(q>0)) return M('要填平倉日期、出場價同數量');
-  if(q>c.openQ+1e-9) return M(`最多只可以平 ${f(c.openQ,0)}`);
+  if(!d||!(p>0)||!validQty(q,c.fut)||!c.mult) return M('要填平倉日期、出場價同數量');
+  if(jQty(q)>c.openQ) return M(`最多只可以平 ${f(c.openQ,0)}`);
   if(d<t.open) return M('平倉日期早過開倉日期');
   if(tm && t.otime && d===t.open && tm<t.otime) return M('平倉時間早過開倉時間');
   const u={...t, fee:(t.fee||0)+fee, why_out:F.why.value, upd:Date.now()};
-  if(!(t.fills&&t.fills.length) && Math.abs(q-c.openQ)<1e-9){ u.close=d; u.ctime=tm; u.sell=p }
+  if(!(t.fills&&t.fills.length) && jQty(q)===c.openQ){ u.close=d; u.ctime=tm; u.sell=p }
   else { const fills=(t.fills&&t.fills.length?t.fills.map(x=>({...x})):[{a:'in',d:t.open,tm:t.otime||'',q:t.qty,p:t.buy}]).concat([{a:'out',d,tm,q,p}]);
     const ins=fills.filter(x=>x.a==='in'), outs=fills.filter(x=>x.a==='out'), qi=ins.reduce((s,x)=>s+x.q,0), qo=outs.reduce((s,x)=>s+x.q,0);
-    const by=a=>[...a].sort((x,y)=>((x.d||'')+(x.tm||'')).localeCompare((y.d||'')+(y.tm||''))), lo=by(outs).pop(), done=qo>=qi-1e-9;
+    const by=a=>[...a].sort((x,y)=>((x.d||'')+(x.tm||'')).localeCompare((y.d||'')+(y.tm||''))), lo=by(outs).pop(), done=jQty(qo)===jQty(qi);
+    if(!jLedger(fills,c.fut)) return M('請檢查分批成交時間同數量');
     Object.assign(u,{fills, qty:qi, buy:+wavg(ins).toFixed(4), close:done?lo.d:null, ctime:done?lo.tm||'':'', sell:done?+wavg(outs).toFixed(4):null}) }
   const btn=$('jc-go'); btn.disabled=true;
   try{ await DB.put('trades', u) }catch(_){ btn.disabled=false; return M('儲唔到：網絡有問題，遲啲再試') }
@@ -3615,7 +3689,7 @@ function jpPrev(){ const t=TR.find(x=>x.id===jpId); if(!t) return; const F=$('jp
   $('jp-prev').innerHTML = p!=null&&t.buy ? `同計劃價相差 <b class="num">${sgn((p/t.buy-1)*100,2)}%</b>（${px(t,p-t.buy)}）` : '' }
 async function jpSave(){ const t=TR.find(x=>x.id===jpId); if(!t) return; const F=$('jpff').elements, M=x=>$('jp-msg').textContent=x;
   const d=F.d.value, tm=F.tm.value, p=num(F.p.value), q=num(F.q.value), fee=num(F.fee.value)||0;
-  if(!d||p==null||!(q>0)) return M('要填成交日期、實際成交價同數量');
+  if(!d||!(p>0)||!validQty(q,t.mkt==='fut')) return M('要填成交日期、實際成交價同數量');
   if(!TR.includes(t)) return;
   const u={...t, plan:false, pbuy:t.buy, pqty:t.qty??null, open:d, otime:tm, osess:F.ss.value||sessAt(nyTime(d,tm,t.tz)), buy:p, qty:q, fee:(t.fee||0)+fee, upd:Date.now()};
   const btn=$('jp-go'); btn.disabled=true;
@@ -3684,7 +3758,7 @@ function jMkt(){ const fut=$('jf').elements.mkt.value==='fut';
 // Futures: the multiplier comes from the product (NQ 20, MNQ 2…) and the value of one point is shown beside it.
 // An unknown code, or a multiplier that differs from the product's, has to be confirmed before saving (KC 11-13).
 const FUT_NAME={NQ:'Nasdaq-100 E-mini',MNQ:'Nasdaq-100 Micro',ES:'S&P 500 E-mini',MES:'S&P 500 Micro',YM:'道指 E-mini',MYM:'道指 Micro',RTY:'羅素 2000 E-mini',M2K:'羅素 2000 Micro',CL:'WTI 原油',MCL:'WTI 原油 Micro',GC:'黃金',MGC:'黃金 Micro'};
-const futRoot = sym => String(sym||'').trim().toUpperCase().replace(/[FGHJKMNQUVXZ]\d{1,2}$/,'');
+const futRoot = sym => String(sym||'').trim().toUpperCase().replace(/^(?:[A-Z0-9_]+:)?\/?/,'').replace(/(?:[FGHJKMNQUVXZ](?:\d{1,2}|\d{4})|\d+!|=F)$/,'');
 let jMokNeed=false, jAuto=null;
 function jFutInfo(auto){ const F=$('jf').elements, box=$('j-futinfo'), fut=F.mkt.value==='fut'; jMokNeed=false;
   if(!fut){ box.innerHTML=''; return }
@@ -3730,8 +3804,8 @@ function jFillsDerive(){ const F=$('jf').elements, ins=jFills.filter(x=>x.a==='i
   FILLED.forEach(k=>F[k].readOnly=jFills.length>0); if(!jFills.length||!ins.length) return;
   const by=a=>[...a].sort((x,y)=>((x.d||'')+(x.tm||'')).localeCompare((y.d||'')+(y.tm||'')));
   const qi=ins.reduce((s,x)=>s+x.q,0), qo=outs.reduce((s,x)=>s+x.q,0), fi=by(ins)[0], lo=by(outs)[outs.length-1];
-  F.open.value=fi.d||''; F.otime.value=fi.tm||''; F.qty.value=qi; F.buy.value=+wavg(ins).toFixed(4);
-  const closed=outs.length&&qo>=qi; F.close.value=closed?lo.d||'':''; F.ctime.value=closed?lo.tm||'':''; F.sell.value=outs.length?+wavg(outs).toFixed(4):'' }
+  F.open.value=fi.d||''; F.otime.value=fi.tm||''; F.qty.value=jQty(qi); F.buy.value=+wavg(ins).toFixed(4);
+  const closed=outs.length&&jQty(qo)===jQty(qi); F.close.value=closed?lo.d||'':''; F.ctime.value=closed?lo.tm||'':''; F.sell.value=outs.length?+wavg(outs).toFixed(4):'' }
 function jFillsDraw(){
   $('j-fills').innerHTML = jFills.map((x,i)=>`<div class="row" data-i="${i}"><select data-k="a" aria-label="加倉或者平倉"><option value="in"${x.a==='in'?' selected':''}>入場／加倉</option><option value="out"${x.a==='out'?' selected':''}>出場／減倉</option></select>
     <input type="date" data-k="d" value="${x.d||''}" aria-label="日期"><input type="time" data-k="tm" value="${x.tm||''}" aria-label="時間" style="width:7em">
@@ -3756,11 +3830,11 @@ const J_MAX=1000, PRE_MAX=50, WL_MAX=200;  // per person; presets and watchlist 
 function jCount(){ const e=$('j-count'), n=TR.length; e.hidden=false; e.textContent=`已用 ${n.toLocaleString('en-US')} / ${J_MAX.toLocaleString('en-US')} 單`;
   e.style.borderColor=n>=J_MAX*0.9?'var(--hot)':''; e.title=n>=J_MAX*0.9?'就快到上限：記得下載完整備份，再刪走舊紀錄':'' }
 let J_ERR=false;
-async function jReload(){
+async function jReload(){ const ctx=account('trades');
   if(AUTH_WAIT){ TR=[]; $('j-where').textContent='讀取緊紀錄…'; $('j-where').classList.remove('warnb'); $('j-count').hidden=true; jRender(); $('j-empty').hidden=true; return }
   $('j-where').textContent = DB.where; $('j-where').classList.toggle('warnb', DB===LocalDB);
-  try{ TR = await DB.all('trades'); J_ERR=false }
-  catch(e){ console.warn('journal read failed', e); TR=[]; J_ERR=true }
+  try{ const rows=await ctx.all('trades'); if(!ctx.valid()) return; TR=rows; J_ERR=false }
+  catch(e){ if(!ctx.valid()) return; console.warn('journal read failed', e); TR=[]; J_ERR=true }
   loadErr('j-err', J_ERR, '交易紀錄讀取唔到（可能係網絡問題）。你嘅紀錄仲喺雲端，冇唔見；撳重試再讀一次。未讀到之前唔好匯入。', jReload);
   jCount(); jRender(); if(J_ERR){ $('j-empty').hidden=true; $('j-count').hidden=true }
   await joLoad() }
@@ -3770,8 +3844,8 @@ async function jReload(){
 const JO_DEF={strat:['趨勢跟隨','突破','回調買入','反彈','業績','開市突破','即日反轉'], mood:['冷靜理性','恐懼割肉','FOMO 追高','貪心','報復性交易']};
 let JO={strat:[...JO_DEF.strat], mood:[...JO_DEF.mood]}, JO_OK=false;
 async function joLoad(){ if(AUTH_WAIT) return;
-  try{ const r=(await DB.all('watch')).find(x=>x.id==='_jo'); JO={strat:Array.isArray(r&&r.strat)?r.strat:[...JO_DEF.strat], mood:Array.isArray(r&&r.mood)?r.mood:[...JO_DEF.mood]}; JO_OK=true }
-  catch(_){ JO_OK=false }
+  const ctx=account('options'); try{ const r=(await ctx.all('watch')).find(x=>x.id==='_jo'); if(!ctx.valid()) return; JO={strat:Array.isArray(r&&r.strat)?r.strat:[...JO_DEF.strat], mood:Array.isArray(r&&r.mood)?r.mood:[...JO_DEF.mood]}; JO_OK=true }
+  catch(_){ if(!ctx.valid()) return; JO_OK=false }
   joDraw() }
 async function joSave(){ if(!JO_OK){ jMsg('選項未讀到，遲啲再試'); return false }
   try{ await DB.put('watch',{id:'_jo', strat:JO.strat, mood:JO.mood, upd:Date.now()}); return true }catch(_){ jMsg('選項儲唔到，遲啲再試'); return false } }
@@ -3791,6 +3865,8 @@ async function joAuto(t){ let ch=false; ['strat','mood'].forEach(k=>{ if(t[k]&&!
 const XLSX_JS='xlsx.full.min.js';  // SheetJS, served with the site (kcdt/static), fetched only when someone imports
 const JX_F=[  // in the 新增交易 form's order and labels; the last three are the wide note boxes
   ['mkt','市場',0,['市場','market','類別','類型','assettype','assetclass']],
+  ['mult','合約乘數',0,['合約乘數','multiplier','mult','pointvalue']],
+  ['cm','合約月份',0,['合約月份','contractmonth','expiry']],
   ['side','方向',0,['方向','side','direction','longshort','long/short','買賣','買/賣','買賣方向','交易方向','action','buy/sell']],
   ['sym','股票代號',1,['代號','股票代號','代碼','股票代碼','證券代碼','代號／合約','symbol','ticker','code','stock','instrument','合約','產品','證券']],
   ['open','開倉日期',1,['開倉日期','開倉','入場日期','買入日期','開倉日','opendate','entrydate','buydate','opened','date','日期','交易日期','成交日期']],
@@ -3857,7 +3933,7 @@ function jxSess(v){ const s=String(v??'').trim().toLowerCase(); if(!s) return ''
   if(/夜|overnight|night/.test(s)) return 'night'; if(/盤前|pre/.test(s)) return 'pre';
   if(/盤後|收市後|after|post|ext/.test(s)) return 'post'; if(/盤中|開市|上午|午市|尾市|日內|正常|regular|rth|intraday|market/.test(s)) return 'reg'; return '' }
 // Futures when the sheet says so, or the code is an index future (bare ES/CL/GC are also stock tickers, so they need a month: ESZ5)
-const jxMkt = (v,sym) => /期貨|fut|^f$/i.test(String(v??'')) || /^(M?NQ|MES|M?YM|RTY|M2K)([FGHJKMNQUVXZ]\d{1,2})?$|^(M?NQ|M?ES|M?YM|RTY|M2K|M?CL|M?GC)[FGHJKMNQUVXZ]\d{1,2}$/i.test(sym) ? 'fut' : 'stk';
+const jxMkt = (v,sym) => /股票|^stk$|^stock$/i.test(String(v??''))?'stk':(futRoot(sym)!==sym && Object.hasOwn(JX_MULT,futRoot(sym))) || /期貨|fut|^f$/i.test(String(v??'')) || /^(M?NQ|MES|M?YM|RTY|M2K)([FGHJKMNQUVXZ]\d{1,2})?$|^(M?NQ|M?ES|M?YM|RTY|M2K|M?CL|M?GC)[FGHJKMNQUVXZ]\d{1,2}$/i.test(sym) ? 'fut' : 'stk';
 const JX_MULT = {NQ:20,MNQ:2,ES:50,MES:5,YM:5,MYM:0.5,RTY:50,M2K:5,CL:1000,MCL:100,GC:100,MGC:10};
 function jxHash(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619) } return (h>>>0).toString(36) }
 // One sheet row → a trade, or {bad: reason}
@@ -3868,7 +3944,10 @@ function jxRow(r, M, dmy, tz){ const g=k=>M[k]==null?'':r[M[k]];
   if(!o) return {bad:`開倉日期讀唔到（${esc(g('open')||'空白')}）`};
   if(qty==null||!qty) return {bad:'冇數量'}; if(buy==null) return {bad:'冇入場價'};
   const mkt=jxMkt(g('mkt'),sym), side=jxSide(g('side'))||(qty<0?'S':'L');
-  const t={ sym, mkt, side, cm:'', mult:mkt==='fut'?(JX_MULT[sym.replace(/[FGHJKMNQUVXZ]\d{1,2}$/,'')]||20):null,  // futures multiplier from the code (NQ 20, MNQ 2…)
+  const standard=JX_MULT[futRoot(sym)], specified=jxNum(g('mult'));
+  if(mkt==='fut' && (!validQty(Math.abs(qty),true) || (g('mult')!=='' && (!(specified>0) || (standard && standard!==specified))) || !(specified||standard)))
+    return {bad:'請核對期貨代碼、整數張數同合約乘數'};
+  const t={ sym, mkt, side, cm:String(g('cm')??''), mult:mkt==='fut'?(specified||standard):null,
     open:o.d, osess:jxSess(g('osess')), otime:jxTime(g('otime'))||o.t, close:c?c.d:null, ctime:c?(jxTime(g('ctime'))||c.t):'', tz,
     buy:Math.abs(buy), sell:sell==null?null:Math.abs(sell), qty:Math.abs(qty), fee:Math.abs(jxNum(g('fee'))||0),
     tp:jxNum(g('tp')), sl:jxNum(g('sl')), risk:jxNum(g('risk')),
@@ -3946,10 +4025,11 @@ function jxDraw(){ const head=(JX.rows[JX.hrow]||[]).map(String), cols=Math.max(
 function jxSheet(name){ const ws=JX.wb.Sheets[name]; JX.sheet=name; JX.r0=ws['!ref']?XLSX.utils.decode_range(ws['!ref']).s.r:0; JX.img=JX.buf?jxImages(JX.buf,name):{};
   JX.rows=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:'',blankrows:true}).map(r=>r.map(c=>typeof c==='string'?c.trim():c));
   JX.hrow=jxFindHeader(JX.rows); JX.map=jxAutoMap(JX.rows[JX.hrow]||[]); $('jx-hrow').value=JX.hrow+1; jxDraw() }
-async function jxOpen(fl){
+async function jxOpen(fl){ const ctx=account('sheet');
   try{ await jxLib() }catch(_){ jMsg('讀 Excel 嘅元件載入唔到，檢查下網絡再試'); return }
   let wb, buf=null; try{ const csv=/\.(csv|tsv|txt)$/i.test(fl.name);
     if(csv) wb=XLSX.read(await fl.text(),{type:'string',raw:true}); else { buf=await fl.arrayBuffer(); wb=XLSX.read(buf,{type:'array'}) } }catch(_){ jMsg('呢個檔案打唔開（要係 .xlsx、.xls 或者 .csv）'); return }
+  if(!ctx.valid()) return;
   if(!wb.SheetNames.length){ jMsg('呢個檔案入面冇工作表'); return }
   JX={wb, buf: buf&&/\.xls[xm]$/i.test(fl.name)?buf:null}; $('jx-file').textContent=fl.name; $('jx-tz').value=$('j-tz').value; $('jx-msg').textContent='';
   // pick the sheet whose header looks most like a trade list
@@ -3962,13 +4042,13 @@ function jxInit(){
   $('jx-sheet').onchange=()=>jxSheet($('jx-sheet').value);
   $('jx-hrow').onchange=()=>{ const n=Math.max(1,Math.min(JX.rows.length,+$('jx-hrow').value||1)); JX.hrow=n-1; JX.map=jxAutoMap(JX.rows[JX.hrow]||[]); jxDraw() };
   $('jx-tz').onchange=jxDraw;
-  $('jx-go').onclick=async()=>{ const btn=$('jx-go'); btn.disabled=true; const old=new Map(TR.map(x=>[x.id,x])); let n=0;
+  $('jx-go').onclick=async()=>{ const ctx=account(), btn=$('jx-go'); btn.disabled=true; const old=new Map(TR.map(x=>[x.id,x])); let n=0;
     try{ for(const [,t0] of JX.ok){ const {_img,...t}=t0, o=old.get(t.id), m=o?{...o}:{};
         // pictures in the sheet's row become the trade's screenshots (shrunk like ones added on the site)
         if(_img.length){ t.shots=[]; for(const im of _img){ try{ t.shots.push(await shrink(new Blob([im.data],{type:im.type}))) }catch(_){} } }
         // a trade imported before: the sheet's filled-in cells win; screenshots, fills and notes added on the site stay
         for(const k in t) if(!o||(t[k]!==''&&t[k]!=null&&!(Array.isArray(t[k])&&!t[k].length))) m[k]=t[k];
-        await DB.put('trades', {...m, upd:Date.now()}); n++;
+        await ctx.put('trades', {...m, upd:Date.now()}); n++;
         if(n%20===0) $('jx-msg').textContent=`儲緊…… ${n} / ${JX.ok.length}` } }
     catch(_){ $('jx-msg').textContent=`匯入咗 ${n} 單之後儲唔到（網絡或者空間唔夠），遲啲再試；再匯入同一個檔唔會重複。`; await jReload(); btn.disabled=false; return }
     $('j-xl').close(); await jReload(); jMsg(`已由 ${JX.wb?$('jx-file').textContent:'檔案'} 匯入 ${n} 單交易`) };
@@ -4010,8 +4090,8 @@ DRAW.journal = () => {
     $('j-dz').onclick=()=>$('j-file').click();
     $('j-file').onchange=async e=>{ const fl=e.target.files[0]; e.target.value=''; if(!fl) return;
       if(jShots.length>=2){jMsg('最多 2 張截圖');return} try{ jShots.push(await shrink(fl)); jShotsDraw() }catch(_){ jMsg('呢個檔案打唔開') } };
-    $('jf').onsubmit=async e=>{ e.preventDefault(); jFillsDerive(); const F=e.target.elements;
-      const fills=jFills.filter(x=>x.q>0&&x.p!=null);
+    $('jf').onsubmit=async e=>{ e.preventDefault(); if(AUTH_WAIT) return; const ctx=account(); jFillsDerive(); const F=e.target.elements;
+      const fills=jFills.map(x=>({...x}));
       const t={ id: jEdit || Date.now().toString(36)+Math.random().toString(36).slice(2,6), sym:F.sym.value.trim().toUpperCase(),
         mkt:F.mkt.value, side:F.side.value, cm:F.mkt.value==='fut'?F.cm.value.trim():'', mult:F.mkt.value==='fut'?num(F.mult.value):null,
         open:F.open.value, osess:F.osess.value, otime:F.otime.value, close:F.close.value||null, ctime:F.ctime.value, tz:$('j-tz').value,
@@ -4026,41 +4106,40 @@ DRAW.journal = () => {
         if(!t.sym || t.buy==null){ jMsg('交易計劃要填代號同計劃入場價'); return }
         if(fills.length || t.close || t.sell!=null){ jMsg('交易計劃未成交，唔可以有平倉或者分批成交；成交之後撳「確認成交」'); return }
         if(!jEdit && TR.length>=J_MAX){ jMsg(`已經儲咗 ${J_MAX.toLocaleString('en-US')} 單（上限）。`); return }
-        try{ await DB.put('trades', t) }catch(_){ jMsg('儲唔到，遲啲再試'); return }
+        try{ await ctx.put('trades', t) }catch(_){ jMsg('儲唔到，遲啲再試'); return }
         await joAuto(t); await jReload(); jReset(); jMsg('已儲存交易計劃'); return }
       if(fills.length && !fills.some(x=>x.a==='in')){ jMsg('分批成交最少要有一筆入場'); return }
-      const fq=a=>fills.filter(x=>x.a===a).reduce((s,x)=>s+x.q,0);
-      if(fq('out')>fq('in')){ jMsg(`出場數量（${fq('out')}）多過入場（${fq('in')}），請檢查分批成交`); return }
+      if(fills.length&&!jLedger(fills,t.mkt==='fut')){ jMsg('分批成交要填齊日期、正數價格同數量，每次平倉唔可以多過當時持倉'); return }
       if(t.close && t.ctime && t.otime && `${t.close}T${t.ctime}`<`${t.open}T${t.otime}`){ jMsg('平倉時間早過開倉時間'); return }
       if(!fills.length && (t.close==null)!==(t.sell==null)){ jMsg('平倉日期同出場價要一齊填（或者一齊留空 = 未平倉）'); return }
       if(fills.length && t.close==null && t.sell!=null) t.sell=null;  // partly closed: the trade stays open
       if(t.close && t.close<t.open){ jMsg('平倉日期早過開倉日期'); return }
-      if(!t.open || t.qty==null || t.buy==null){ jMsg('要填開倉日期、數量同入場價'); return }
+      if(!t.open || !validQty(t.qty,t.mkt==='fut') || !(t.buy>0) || (t.sell!=null&&!(t.sell>0))){ jMsg('要填開倉日期、數量同入場價'); return }
       if(!jEdit && TR.length>=J_MAX){ jMsg(`已經儲咗 ${J_MAX.toLocaleString('en-US')} 單（上限）。請先「下載完整備份」，再刪走啲舊紀錄。`); return }
-      try{ await DB.put('trades', t) }catch(_){ jMsg(DB===LocalDB?'儲唔到：瀏覽器空間滿咗，試下刪走啲截圖':'儲唔到：網絡或者截圖太大，遲啲再試'); return }
+      try{ await ctx.put('trades', t) }catch(_){ jMsg(DB===LocalDB?'儲唔到：瀏覽器空間滿咗，試下刪走啲截圖':'儲唔到：網絡或者截圖太大，遲啲再試'); return }
       await joAuto(t); await jReload(); jReset(); jMsg('已儲存') };
     $('j-del').onclick=async()=>{ if(!jEdit) return; try{ await DB.del('trades', jEdit) }catch(_){ jMsg('刪唔到：網絡有問題，遲啲再試'); return }
       await jReload(); jReset(); jMsg('已刪除') };
     $('j-csv').onclick=()=>{ const r2=x=>x==null?null:Math.round(x*100)/100;
       csvDownload(`kcdt-journal-${ymd(nyNow())}.csv`, [['代號','市場','方向','合約月份','合約乘數','開倉日期','開倉時間','平倉日期','平倉時間','入場價','出場價','數量','分批筆數','手續費','成本／名義值','出場金額','淨盈虧','淨盈虧%','計劃風險','R','持倉','開倉時段','策略類型','預計止盈','預計止盈%','預計止損','預計止損%','買入理由','賣出理由','復盤筆記','交易情緒'],
         ...TR.map(calc).sort((a,b)=>(a.open+(a.otime||'')).localeCompare(b.open+(b.otime||''))).map(t=>[t.sym,t.fut?'期貨':'股票',SIDE[t.side]||'Long',t.cm,t.fut?t.mult:null,t.open,t.otime,t.close,t.ctime,r2(t.pin),r2(t.pout),t.qIn,(t.fills||[]).length||null,t.fee,r2(t.cost),t.isOpen?null:r2(t.rev),t.isOpen?null:r2(t.pl),t.isOpen?null:r2(t.plp),r2(t.risk),t.R==null?null:r2(t.R),t.holdTxt,t.sess,t.strat,t.tp,r2(t.tpp),t.sl,r2(t.slp),t.why_in,t.why_out,t.review,t.mood])]) };
-    $('j-bak').onclick=async()=>{ let bak; try{ bak={app:'KCDT',v:2,saved:new Date().toISOString(),trades:await DB.all('trades'),presets:await DB.all('presets'),watch:await DB.all('watch')} }
+    $('j-bak').onclick=async()=>{ const ctx=account(); let bak; try{ bak={app:'KCDT',v:2,saved:new Date().toISOString(),trades:await ctx.all('trades'),presets:await ctx.all('presets'),watch:await ctx.all('watch')} }
       catch(_){ jMsg('備份讀取唔到：網絡有問題，遲啲再試'); return }
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(bak)],{type:'application/json'})); a.download=`kcdt-backup-${ymd(nyNow())}.json`; a.click(); };
     $('j-imp').onchange=async e=>{ const fl=e.target.files[0]; e.target.value=''; if(!fl) return;
       if(J_ERR||AUTH_WAIT||WL_ERR){ jMsg('紀錄未讀到，請先撳「重試」再匯入'); return }
-      let bak; try{ bak=JSON.parse(await fl.text()) }catch(_){ jMsg('呢個唔係 KCDT 備份檔'); return }
+      const ctx=account(); let bak; try{ bak=JSON.parse(await fl.text()); if(!ctx.valid()) return }catch(_){ jMsg('呢個唔係 KCDT 備份檔'); return }
       if(!bak||bak.app!=='KCDT'||!Array.isArray(bak.trades)){ jMsg('呢個唔係 KCDT 備份檔'); return }
       const had=new Set(TR.map(x=>x.id)); let n=0, same=0;
       const add=new Set(bak.trades.filter(t=>t&&t.id&&!had.has(t.id)).map(t=>t.id)).size;
-      let P0; try{ P0=await DB.all('presets') }catch(_){ jMsg('紀錄未讀到，遲啲再試'); return }
+      let P0; try{ P0=await ctx.all('presets') }catch(_){ jMsg('紀錄未讀到，遲啲再試'); return }
       const pAdd=new Set((bak.presets||[]).filter(x=>x&&x.id&&!P0.some(y=>y.id===x.id)).map(x=>x.id)).size,
             wAdd=new Set((bak.watch||[]).filter(x=>x&&x.id&&!String(x.id).startsWith('_')&&!WL.has(x.id)).map(x=>x.id)).size;
       if(P0.length+pAdd>PRE_MAX||WL.size+wAdd>WL_MAX){ jMsg(`匯入之後選股預設會有 ${P0.length+pAdd} 個（上限 ${PRE_MAX}）、自選股 ${WL.size+wAdd} 隻（上限 ${WL_MAX}），超過上限。請先刪走啲舊嘅。`); return }
       if(had.size+add>J_MAX){ jMsg(`匯入之後會有 ${(had.size+add).toLocaleString('en-US')} 單，超過上限 ${J_MAX.toLocaleString('en-US')} 單。請先刪走啲舊紀錄。`); return }
-      try{ for(const t of bak.trades) if(t&&t.id&&t.sym&&t.open){ if(had.has(t.id)) same++; await DB.put('trades',t); n++ }
-        for(const p of bak.presets||[]) if(p&&p.id) await DB.put('presets',p);
-        for(const w of bak.watch||[]) if(w&&w.id) await DB.put('watch',w) }catch(_){ jMsg(`匯入咗 ${n} 單之後儲唔到（空間唔夠？）`); await jReload(); return }
+      try{ for(const t of bak.trades) if(t&&t.id&&t.sym&&t.open){ if(had.has(t.id)) same++; await ctx.put('trades',t); n++ }
+        for(const p of bak.presets||[]) if(p&&p.id) await ctx.put('presets',p);
+        for(const w of bak.watch||[]) if(w&&w.id) await ctx.put('watch',w) }catch(_){ jMsg(`匯入咗 ${n} 單之後儲唔到（空間唔夠？）`); await jReload(); return }
       await jReload(); wlReload(); if(DRAW.screener.done) drawPre();
       jMsg(`已匯入 ${n} 單交易${same?`（其中 ${same} 單同現有紀錄一樣 ID，已用備份版本覆蓋，冇重複）`:''}${(bak.presets||[]).length?`、${bak.presets.length} 個選股預設`:''}${(bak.watch||[]).length?`、${bak.watch.length} 隻自選股`:''}`) };
     jxInit(); jReset();
