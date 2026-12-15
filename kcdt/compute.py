@@ -94,7 +94,14 @@ def _f(x, d=2):
 def _growth(new, old):
     if new is None or old is None or old == 0:
         return None
-    return (new / abs(old) - 1) * 100
+    return (new - old) / abs(old) * 100
+
+
+def eps_growth(new, old):
+    """Only compare earnings percentages when the base is positive and the new EPS non-negative."""
+    if old is None or old <= 0 or new is None or new < 0:
+        return None
+    return _growth(new, old)
 
 
 def eps_yoy(gaap, adj, qend=None):
@@ -118,7 +125,7 @@ def eps_yoy(gaap, adj, qend=None):
     a0 = (adj or [None])[0]
     if new is not None and a0 is not None and abs(new - a0) > max(0.05, 0.3 * abs(a0)):
         ew.append("gap")
-    out = dict(eq=_f(_growth(new, old), 1), eqa=_f(_growth(anew, aold), 1),
+    out = dict(eq=_f(eps_growth(new, old), 1), eqa=_f(eps_growth(anew, aold), 1),
                eqv=[_f(new), _f(old)] if new is not None else None, ew=ew or None)
     if qend and new is not None:
         q = pd.Timestamp(qend)
@@ -164,7 +171,7 @@ def fundamentals_row(f):
     eps_seq = [_growth(epsq[i], epsq[i + 1]) for i in range(min(3, len(epsq) - 1))]
     up3 = lambda xs: len(xs) == 3 and all(x is not None and x > 0 for x in xs)
     # year-on-year growth of each of the latest 3 quarters; the weakest of the 3 is what a filter needs
-    yoy3 = lambda xs: (min(g) if len(xs) >= 7 and None not in (g := [_growth(xs[i], xs[i + 4]) for i in range(3)])
+    yoy3 = lambda xs, growth=_growth: (min(g) if len(xs) >= 7 and None not in (g := [growth(xs[i], xs[i + 4]) for i in range(3)])
                        else None)
     # Nasdaq's quarterly history goes back ~3 fiscal years; Yahoo's is the fallback
     nrev, neps, epsh = f.get("nrev") or [], f.get("neps") or [], f.get("epsh") or []
@@ -172,17 +179,18 @@ def fundamentals_row(f):
         # Yahoo knows no company behind the ticker: a preferred share or note (RZC), for which Nasdaq answers
         # with the issuer's accounts. Those are not this security's revenue and EPS.
         nrev, neps = [], []
-    g3r = yoy3(nrev) if len(nrev) >= 7 else yoy3(revq)
-    # GAAP EPS (company accounts: Nasdaq, then Yahoo's income statement) before Yahoo's adjusted reported EPS
-    g3e, g3eb = next(((g, b) for g, b in ((yoy3(neps), "g"), (yoy3(epsq), "g"), (yoy3(epsh), "a")) if g is not None),
-                     (None, None))
-    yq = len(epsq) >= 5 and None not in (epsq[0], epsq[4])  # Yahoo's statement comes with its quarter end date
     dates = f.get("nends") or []
     dated = len(dates) >= 5 and dates[0] and dates[4]
     if dated and not 350 <= (pd.Timestamp(dates[0])-pd.Timestamp(dates[4])).days <= 380:
         neps, nrev, dated = [], [], False
-        g3r, g3e, g3eb = yoy3(revq), yoy3(epsq), None
-    end = f.get("qend") if yq else dates[0] if dated else nasdaq_qend(f)
+    end_n = dates[0] if dated else nasdaq_qend(f)
+    aligned = bool(end_n and f.get("qend") and abs((pd.Timestamp(end_n)-pd.Timestamp(f["qend"])).days) <= 10)
+    g3r = yoy3(nrev) if aligned and len(nrev) >= 7 else yoy3(revq)
+    # GAAP EPS (company accounts: Nasdaq, then Yahoo's income statement) before Yahoo's adjusted reported EPS
+    g3e, g3eb = next(((g, b) for g, b in ((yoy3(neps, eps_growth) if aligned else None, "g"), (yoy3(epsq, eps_growth), "g"), (yoy3(epsh, eps_growth), "a")) if g is not None),
+                     (None, None))
+    yq = len(epsq) >= 5 and None not in (epsq[0], epsq[4])  # Yahoo's statement comes with its quarter end date
+    end = f.get("qend") if yq else end_n
     eps = eps_yoy(epsq if yq else neps, epsh, end)
     if eps["eqv"]:
         eps["epsSource"] = "Yahoo Finance" if yq else "Nasdaq"

@@ -59,6 +59,19 @@ def pm_expected(now):
     return d.strftime("%Y-%m-%d")
 
 
+def eps_issue(s):
+    """Check the EPS period separately from the cached revenue statement."""
+    if not s.get("eqv"):
+        return "missing"
+    periods = s.get("eqd")
+    target = (s.get("secQuarter") or {}).get("end") or s.get("qend")
+    if not periods or not target or len(periods) != 2 or not all(periods):
+        return "undated"
+    if periods[0][:7] != target[:7]:
+        return "mismatch"
+    return None
+
+
 def run(data, today=None, now=None):
     """[{lv: 0 ok / 1 look / 2 problem, t: what was checked and what was found, k: key, n: count}]
     k/n let the page compare its own numbers (status table, front-page summary) with these."""
@@ -86,6 +99,9 @@ def run(data, today=None, now=None):
     eqn = sum(1 for s in st if s.get("eqv"))
     eqd = sum(1 for s in st if s.get("eqv") and s.get("eqd"))
     add(0 if eqd >= eqn * 0.9 else 1, f"EPS 增長標明比較邊兩季：{eqd:,} / {eqn:,} 隻")
+
+    mismatch = sum(eps_issue(s) == "mismatch" for s in st)
+    add(int(bool(mismatch)), f"EPS 同最新財報季度唔一致：{mismatch} 隻，已排除於 EPS 百分比篩選", "epsMismatch", mismatch)
 
     if now is None:
         now = pd.Timestamp(today) if today is not None else pd.Timestamp.now(tz=NY)
@@ -115,7 +131,7 @@ def run(data, today=None, now=None):
         f"盤前需知：最新報告 {pm or '未有'}，" + ("係應有嘅最新一份" if current else f"應該有 {want} 嘅報告"), "pm")
     for key, name in (("econ", "經濟數據"), ("news", "市場新聞")):
         if key in data:
-            add(0 if data.get(key) else 1, f"{name}：{len(data.get(key) or [])} 項")
+            add(0 if data.get(key) else 1, f"{name}：{len(data.get(key) or [])} 項", key, len(data.get(key) or []))
     if data.get("fng") is not None:
         add(0 if data["fng"].get("live") else 1, "恐懼與貪婪指數：" + ("今日數據" if data["fng"].get("live") else
                                                                 f"拎唔到最新，顯示 {data['fng'].get('ts')} 嘅數值"))

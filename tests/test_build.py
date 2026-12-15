@@ -74,7 +74,7 @@ def test_nasdaq_qend():
     assert nasdaq_qend({**f, "qend": None}) is None
 
 
-def test_build():
+def _checked_build():
     universe = [f"S{i:04d}" for i in range(1100)] + DOW30[:5]
     tickers = sorted(set(universe + DOW30 + [t for t, _ in INDICES] + [t for t, _ in SECTORS] + ["^NDX", "^VXN", "QQQ"]))
     px = fake_prices(tickers)
@@ -173,11 +173,21 @@ def test_build():
     return d, pages
 
 
+def test_build():
+    import json
+    from kcdt.__main__ import pack_stocks
+
+    data, pages = _checked_build()
+    packet = json.loads(pack_stocks(data).split("=", 1)[1].split(";if(")[0])
+    assert packet["asof"] == data["asof"]
+    assert {r[packet["k"].index("s")] for r in packet["r"]} == set(pages)
+
+
 if __name__ == "__main__":
     test_nasdaq_qend()
     import json, pathlib, sys
     from kcdt import __main__ as m
-    d, pages = test_build()
+    d, pages = _checked_build()
     import datetime as dt
     now = dt.datetime.now(dt.timezone.utc)
     ev = lambda h, e, a, c, p: dict(d=(now + dt.timedelta(hours=h)).strftime("%Y-%m-%d"),

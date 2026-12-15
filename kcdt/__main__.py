@@ -50,6 +50,9 @@ def write_static():
     (OUT / "manifest.webmanifest").write_text(json.dumps(MANIFEST, ensure_ascii=False), encoding="utf-8")
 
 
+DIRECTORY = ("listings", "etfNames", "etfs")
+
+
 def pack_stocks(data):
     """stocks.js: the stock rows as one key list plus value rows (a third smaller than repeating every key), set on
     window.KCDT_STOCKS for the page's stocksReady(). `asof` lets the page spot a copy from another build."""
@@ -60,7 +63,9 @@ def pack_stocks(data):
     for r in rows:
         while r and r[-1] is None:
             r.pop()
-    body = json.dumps({"asof": data["asof"], "k": keys, "r": rows}, ensure_ascii=False, separators=(",", ":"))
+    directory = {k: data[k] for k in DIRECTORY if k in data}
+    body = json.dumps({"asof": data["asof"], "built": data.get("built"), "directory": directory,
+                       "k": keys, "r": rows}, ensure_ascii=False, separators=(",", ":"))
     return f"window.KCDT_STOCKS={body};if(window.stocksReady)stocksReady();"
 
 
@@ -79,6 +84,13 @@ def write_page(data):
     """site/index.html (everything but the stock rows) and site/stocks.js, plus the static files the page loads."""
     write_static()  # also from the econ / pre-market refreshes, so a page that needs a new static file never ships without it
     data = public_risk_data(data)
+    # Intraday builds can start from a snapshot generated before the EPS fix.
+    for row in data["stocks"]:
+        pair = row.get("eqv")
+        if pair and (pair[0] < 0 or pair[1] <= 0):
+            row["eq"] = None
+            if row.get("g3eb") == "g":
+                row["g3e"] = row["g3eb"] = None
     (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
@@ -91,10 +103,12 @@ def write_page(data):
 
 def render(data):
     tpl = (pathlib.Path(__file__).parent / "template.html").read_text(encoding="utf-8")
-    light = {k: v for k, v in data.items() if k != "stocks"}
+    light = {k: v for k, v in data.items() if k != "stocks" and k not in DIRECTORY}
     body = tpl.replace("/*DATA*/", json.dumps(light, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c"))
     # fetched while the page itself is still arriving; ?v= so a new build never pairs with yesterday's cached rows
     ver = "".join(c for c in str(data.get("built") or data.get("asof") or "") if c.isalnum())
+    if any(k in data for k in DIRECTORY):
+        ver += "-dir1"
     stocks = (f'<script async src="stocks.js?v={ver}" onerror="window.KCDT_STOCKS_ERR=1;'
               'if(window.stocksFailed)stocksFailed()"></script>')
     head = ('<!doctype html><html lang="zh-HK"><head><meta charset="utf-8">'
@@ -328,6 +342,7 @@ def main():
     say(f"SEC quarters: {data['secStatus']}")
     try:
         listings, data["etfNames"] = load_listings(ROOT / "cache", pd.Timestamp.now(tz=NY).date())
+        data["ipoStatus"] = listings[4]
         data["listings"] = searchable(px, data["stocks"], data["special"], listings)
         for row in data["stocks"]:
             if row.get("fill") and row["s"] not in listings[0]:
