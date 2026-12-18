@@ -1,0 +1,34 @@
+name: Independent public source checks
+on:
+  push:
+    branches: [codex/official-sources]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+      - name: Check the build and client logic offline
+        run: |
+          python -m pytest -q tests
+          for test in tests/test*.mjs; do node "$test"; done
+      - name: Check official sources without publishing or sharing caches
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -m tests.check_sources
+      - name: Verify isolated mobile widgets
+        run: |
+          pip install playwright
+          python -m playwright install chromium --only-shell
+          python -m tests.check_widgets

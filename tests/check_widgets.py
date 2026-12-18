@@ -1,0 +1,98 @@
+"""Isolated, read-only smoke test. No production session, quotes or account data."""
+from pathlib import Path
+from time import monotonic
+from urllib.parse import urlsplit
+
+from kcdt import __main__ as site
+from tests.test_build import _checked_build
+from playwright.sync_api import sync_playwright
+
+
+def check_site(browser):
+    # Run the integrated template against synthetic data, without ever connecting
+    # this preview to production quotes, cloud accounts or third-party widgets.
+    data, _ = _checked_build()
+    data.update(built="2026-10-27T21:30Z", listings={"KCTST": {"n": "Test issuer", "edgar": 123}},
+                etfNames={"EXETF": "Example ETF"}, news=[dict(t="2026-10-27T20:00Z", cat="Markets",
+                via="bea", src="BEA", title="BEA test release", link="https://www.bea.gov/news/")])
+    files = {"/": ("text/html; charset=utf-8", site.render(data)),
+             "/stocks.js": ("application/javascript", site.pack_stocks(data)),
+             "/market-widgets.js": ("application/javascript", Path("kcdt/static/market-widgets.js").read_text())}
+
+    def respond(route):
+        url = urlsplit(route.request.url)
+        if url.hostname == "preview.invalid" and url.path in files:
+            mime, content = files[url.path]
+            route.fulfill(content_type=mime, body=content)
+        else:
+            route.abort()
+
+    for width in (390, 1440):
+        preview = browser.new_page(viewport={"width": width, "height": 880})
+        errors = []
+        preview.on("pageerror", lambda exc: errors.append(str(exc)[:180]))
+        preview.route("**/*", respond)
+        preview.goto("https://preview.invalid/#news")
+        preview.set_default_timeout(6000)
+        for name in ("news", "earnings", "screener", "about", "journal", "ipo", "s/KCTST"):
+            preview.evaluate("name=>location.hash=name", name)
+            view = "security" if name.startswith("s/") else name
+            preview.locator("#v-" + view).wait_for(state="visible")
+            if name in ("news", "earnings"):
+                boxes = preview.locator("#v-" + view + " details[data-market-widget]")
+                assert boxes.count() == (2 if name == "news" else 1)
+                for box in boxes.all():
+                    assert not box.locator("iframe").count()
+                    box.locator("summary").click()
+                    box.locator("iframe").wait_for(state="attached")
+                    box.locator("summary").click()
+                    box.locator("iframe").wait_for(state="detached")
+            assert not errors, (name, errors)
+        assert "Test issuer" in preview.locator("#security-info").inner_text()
+        print("Verified site routes and on-demand embeds at", width)
+        preview.close()
+
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch()
+    check_site(browser)
+    page = browser.new_page(viewport={"width":390, "height":820})
+    widgets = ["earnings", "news", "calendar"]
+    markup = "".join(f'<details data-market-widget="{key}"><summary>{key}</summary><div data-frame></div></details>'
+                             for key in widgets)
+    page.route("https://preview.invalid/", lambda route: route.fulfill(content_type="text/html", body=markup))
+    page.goto("https://preview.invalid/")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)[:130]))
+    page.on("response", lambda r: print("Frame status", r.status, r.url.split("?")[0][:104]) if r.request.resource_type == "document" else None)
+    page.add_script_tag(path=str(Path("kcdt/static/market-widgets.js").resolve()))
+    assert not page.locator("iframe").count()
+    for key in widgets:
+        box = page.locator(f'[data-market-widget="{key}"]')
+        box.locator("summary").click()
+        box.locator("iframe").wait_for(state="visible")
+    lengths = []
+    for key in widgets:
+        frame = page.locator(f'[data-market-widget="{key}"] iframe').element_handle().content_frame()
+        # No injected eval inside provider frames. Wait for the visible text
+        # using the browser's locator, respecting the provider's own CSP.
+        deadline = monotonic() + 22
+        while True:
+            body = frame.locator("body").inner_text().strip()
+            if len(body) > 80 or monotonic() >= deadline:
+                break
+            page.wait_for_timeout(400)
+        print("Widget", frame.url.split("?")[0].split("#")[0][:100], "text length", len(body))
+        lengths.append(len(body))
+        if len(body) < 80:
+            print("Widget status", body)
+    assert not errors, errors
+    assert min(lengths) > 80, lengths
+    for key in widgets:
+        box = page.locator(f'[data-market-widget="{key}"]')
+        assert box.locator("iframe").count() == 1
+        assert box.locator("a").is_visible()
+        assert box.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        box.locator("summary").click()
+        box.locator("iframe").wait_for(state="detached")
+    browser.close()

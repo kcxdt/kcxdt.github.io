@@ -1,4 +1,4 @@
-"""Supplement stale quarterly screener inputs with directly reported US GAAP quarterly facts."""
+"""Prefer dated SEC financials, retaining verified fallbacks for missing periods."""
 import json
 import math
 import os
@@ -152,6 +152,35 @@ def extract(payload, report, asof):
     return result
 
 
+def annual_revenue(payload, asof):
+    """A comparable pair of full fiscal years, in the same unit and concept."""
+    candidates = []
+    facts = payload.get("facts", {}).get("us-gaap", {})
+    for tag in METRICS["revenue"][1]:
+        years = {}
+        for item in facts.get(tag, {}).get("units", {}).get("USD", []):
+            if item.get("form") not in {"10-K", "10-K/A"}:
+                continue
+            try:
+                end = date.fromisoformat(item["end"])
+                span = (end - date.fromisoformat(item["start"])).days
+                value = item["val"]
+                if not (350 <= span <= 380 and item["end"] <= item["filed"] <= asof
+                        and type(value) in (int, float) and math.isfinite(value)):
+                    continue
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if end not in years or item["filed"] > years[end]["filed"]:
+                years[end] = item
+        if len(years) >= 2:
+            end, prior = sorted(years, reverse=True)[:2]
+            if 350 <= (end - prior).days <= 380 and years[prior]["val"] > 0:
+                change = growth(years[end]["val"], years[prior]["val"])
+                if math.isfinite(change):
+                    candidates.append(dict(end=end.isoformat(), prior=prior.isoformat(), change=change))
+    return max(candidates, key=lambda r: r["end"], default=None)
+
+
 def unmatched_reason(payload, report, asof):
     """Describe only the standard, USD-denominated metrics inspected by this parser."""
     facts = payload.get("facts", {})
@@ -296,18 +325,22 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     path = Path(path)
     cache = json.loads(path.read_text()) if path.exists() else {}
     now = time.time()
+    # qend can anchor a verification when no announcement date exists. It must
+    # never be published as an earnings date or clear an undated pending report.
+    def anchor(row):
+        return row.get("erep") or row.get("qend")
+
     def queue_order(row):
         prior = cache.get(row["s"], {})
-        checked = prior.get("checked", 0) if prior.get("report") == row["erep"] and prior.get("asof", "") <= asof else 0
+        checked = prior.get("checked", 0) if prior.get("report") == anchor(row) and prior.get("asof", "") <= asof else 0
         # Each new report gets its first lookup before retries. Among retries rotate by last
         # attempt; otherwise an unmatchable old report can monopolize a small daily budget.
-        return (bool(checked), checked, row["erep"], row["s"])
+        return (bool(checked), checked, anchor(row), row["s"])
 
     pending = sorted((r for r in stocks if r.get("fst") and r.get("erep") and r["erep"] <= asof),
                      key=queue_order)
-    verify = sorted((r for r in stocks if not r.get("fst") and r.get("qend") and r.get("erep")
-                     and r["erep"] <= asof and (r.get("ndx") or r.get("sq") is None
-                     or not r.get("eqd") or r["eqd"][0] != r["qend"][:7])), key=queue_order)
+    verify = sorted((r for r in stocks if not r.get("fst") and r.get("qend")
+                     and r["qend"] <= asof and anchor(r) <= asof), key=queue_order)
     headers = {"User-Agent": os.getenv("SEC_USER_AGENT") or "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
     def get(url):
         time.sleep(0.2)
@@ -339,17 +372,21 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     regular = [r for r in verify if not r.get("eqd") or r["eqd"][0] == r["qend"][:7]]
     conflict_slots = max_calls // 4
     order = fresh + conflicts[:conflict_slots] + retries + conflicts[conflict_slots:]
-    order += complete_rows + sorted(regular, key=lambda r: (queue_order(r)[:2], not r.get("ndx")))
+    # Never take slots from newly reported firms. Rotate the remaining budget
+    # across the rest of the universe; cached results apply even at zero budget.
+    regular.sort(key=lambda r: (queue_order(r)[:2], not r.get("ndx"), r.get("sq") is not None))
+    regular_symbols = {r["s"] for r in regular}
+    order += complete_rows + regular
     failures = 0
     gaps = Counter()
     for row in order:
-        ticker, report = row["s"], row["erep"]
+        ticker, report = row["s"], anchor(row)
         entry = cache.get(ticker, {})
         if entry.get("report") != report or entry.get("asof", "") > asof:
             entry = {}
         cached = entry.get("metrics", {})
         complete = _complete(cached)
-        retry = 7*86400 if complete else 43200
+        retry = 7*86400 if complete or ticker in regular_symbols else 43200
         if not unavailable and calls < max_calls and time.monotonic() < deadline and now - entry.get("checked", 0) >= retry:
             try:
                 if now-directory.get("checked", 0) >= 7*86400:
@@ -357,6 +394,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                     directory = dict(checked=now, ids={v["ticker"]: v["cik_str"] for v in listing.values()})
                     cache["_directory"] = directory
                 cik = directory["ids"].get(ticker.replace(".", "-"))
+                annual = entry.get("annual")
                 result = {}
                 reason = "noCIK"
                 if cik:
@@ -364,6 +402,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                     payload = get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010}.json")
                     if int(payload["cik"]) == int(cik):
                         result = extract(payload, report, asof)
+                        annual = annual_revenue(payload, asof) or annual
                         reason = "noQuarter" if result else unmatched_reason(payload, report, asof)
                         if row.get("fst"):
                             for key in METRICS:
@@ -375,7 +414,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                 for key, series in result.items():
                     if series["end"] >= saved.get(key, {}).get("end", ""):
                         saved[key] = series
-                entry = cache[ticker] = dict(checked=now, asof=asof, report=report, metrics=saved, reason=reason)
+                entry = cache[ticker] = dict(checked=now, asof=asof, report=report, metrics=saved, reason=reason, annual=annual)
                 failures = 0
             except requests.HTTPError as err:
                 if err.response is not None and err.response.status_code == 404 and directory.get("ids"):
@@ -394,6 +433,10 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                                   periods=["2026-09-30", "2026-06-30", None, None, "2025-09-30", None, None], url=BOH_RELEASE)
         metrics = issuer_metrics(ticker, report, metrics)
         apply(row, _verified_period(row, metrics))
+        annual = entry.get("annual")
+        if (annual and row.get("sa") is None and annual["end"] <= asof and
+                (date.fromisoformat(asof) - date.fromisoformat(annual["end"])).days <= 490):
+            row.update(sa=annual["change"], secAnnual=annual["end"])
         if not row.get("fst"):
             row.pop("secReason", None)
         if row.get("fst"):

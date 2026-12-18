@@ -11,7 +11,7 @@ import requests
 from .__main__ import MIN_COVERAGE, OUT, SITE, price_day, write_page
 from .checks import run as run_checks
 from .fetch import headlines
-from .news import update_news
+from .news import official_update as update_news
 from .mkt import NY, close_minute, is_trading_day
 
 

@@ -164,6 +164,8 @@ def test_render_preserves_close_chart_and_history(tmp_path, monkeypatch, empty_n
     data["built"] = "2026-10-27T21:00Z"
     item = dict(t="2026-10-27T19:00:00Z", cat="Markets", via="nasdaq", src="Nasdaq",
                 title="Market update", link="https://www.nasdaq.com/articles/example")
+    if empty_news:  # new fetches use official releases, existing snapshots retain their original time
+        item.update(via="fed", src="Federal Reserve", link="https://www.federalreserve.gov/newsevents/example.htm")
     data.update(news=[] if empty_news else [item], news_t=data["built"])
     calls = []
     monkeypatch.setattr(republish, "headlines", lambda: calls.append(1) or [item])

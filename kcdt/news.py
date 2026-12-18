@@ -17,7 +17,7 @@ BACKUPS = {
     "Technology": (("nvidia", "NVIDIA", "https://nvidianews.nvidia.com/releases.xml"),
                    ("amd", "AMD", "https://ir.amd.com/news-events/press-releases/rss")),
 }
-DOMAINS = {"nasdaq": "nasdaq.com", "fed": "federalreserve.gov", "nvidia": "nvidia.com",
+DOMAINS = {"bea": "bea.gov", "nasdaq": "nasdaq.com", "fed": "federalreserve.gov", "nvidia": "nvidia.com",
            "amd": "amd.com", "edgar": "sec.gov"}
 WINDOW = timedelta(days=7)
 
@@ -106,7 +106,20 @@ def fetch_feeds(headers, feeds=CATEGORIES, n=60, now=None):
     return _unique(rows)[:n]
 
 
-def _filings(data, now):
+def official_feeds(feeds=CATEGORIES, n=60, now=None):
+    """Only official public releases enter the native feed. Widgets stay isolated."""
+    now = now or datetime.now(timezone.utc)
+    sources = (*BACKUPS["Markets"], ("bea", "BEA", "https://apps.bea.gov/rss/rss.xml"))
+    if "Markets" not in feeds:
+        return []
+    headers = {"User-Agent": "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [pool.submit(_channel, "Markets", key, label, url, headers, now)
+                for key, label, url in sources]
+        return _unique(item for job in jobs for item in job.result())[:n]
+
+
+def _filings(data, now, *, tag_tech=False):
     # These are dated report links already verified by the quarterly pipeline, not timestamped RSS items.
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     for s in data.get("stocks", []):
@@ -121,8 +134,11 @@ def _filings(data, now):
         for metric in (quarter.get("metrics") or {}).values():
             link = metric.get("url")
             if _link(link, "edgar") and urlsplit(link).path.startswith("/Archives/edgar/data/"):
-                yield dict(t=day.isoformat(), cat="Earnings", src="SEC EDGAR", via="edgar", link=link,
+                item = dict(t=day.isoformat(), cat="Earnings", src="SEC EDGAR", via="edgar", link=link,
                            title=f"{s['s']} · 業績文件（季度截至 {end}）")
+                if tag_tech and s.get("sec") == "Technology":
+                    item["tech"] = True
+                yield item
                 break
 
 
@@ -138,15 +154,23 @@ def _published(url):
     return {}
 
 
-def update_news(data, rows, now=None, published_url=None):
+def official_update(data, rows, now=None, published_url=None):
+    return update_news(data, rows, now, published_url, official=True)
+
+
+def update_news(data, rows, now=None, published_url=None, *, official=False):
     now = now or datetime.now(timezone.utc)
     checked = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if official:
+        rows = [r for r in rows if r.get("via") in {"fed", "bea"}]
     primary = {r["cat"] for r in rows if r["via"] == "nasdaq"}
     missing = set(CATEGORIES) - primary
-    previous = _published(published_url) if missing and published_url else data
+    fresh = {r["via"] for r in rows}
+    needs_previous = bool({"fed", "bea"} - fresh) if official else bool(missing)
+    previous = _published(published_url) if needs_previous and published_url else data
     merged = [dict(r, at=checked) for r in rows]
     if "Earnings" in missing:
-        for filing in _filings(data, now):
+        for filing in _filings(data, now, tag_tech=official):
             merged.append(dict(filing, at=data.get("built") or checked))
     old = previous.get("news")
     for item in old if isinstance(old, list) else []:
@@ -154,6 +178,8 @@ def update_news(data, rows, now=None, published_url=None):
             continue
         at = item.get("at") or previous.get("news_t")
         via = item.get("via", "nasdaq")
+        if official and (via not in {"fed", "bea"} or via in fresh):
+            continue
         title = item.get("title")
         if (via == "edgar" or not isinstance(title, str) or not title.strip() or "transcript" in title.lower()
                 or not _link(item.get("link"), via) or not _recent(at, now) or not _recent(item.get("t"), now)):
@@ -170,6 +196,6 @@ def update_news(data, rows, now=None, published_url=None):
     data["news_t"] = max((r["at"] for r in data["news"]), default=None,
                          key=lambda t: datetime.fromisoformat(t.replace("Z", "+00:00")))
     data["news_checked"] = checked
-    print("news by channel:", counts, "Nasdaq unavailable:", sorted(missing),
+    print("news by channel:", counts, "official" if official else sorted(missing),
           "kept:", sum(bool(r.get("saved")) for r in data["news"]))
     return data["news"]
