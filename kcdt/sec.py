@@ -3,6 +3,7 @@ import json
 import math
 import os
 import time
+from collections import Counter
 from datetime import date, timedelta
 from itertools import zip_longest
 from pathlib import Path
@@ -14,7 +15,8 @@ from .compute import eps_yoy
 BOH_RELEASE = "https://www.sec.gov/Archives/edgar/data/46195/000004619526000062/ex991earningsrelease093026.htm"
 METRICS = {
     "eps": ("USD/shares", ("EarningsPerShareDiluted",)),
-    "revenue": ("USD", ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")),
+    "revenue": ("USD", ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet",
+                        "RevenueFromContractWithCustomerIncludingAssessedTax")),
 }
 
 
@@ -167,6 +169,28 @@ def unmatched_reason(payload, report, asof):
     return "noQuarter"
 
 
+def missing_period(payload, key, report, asof):
+    """Explain an unsuccessful US GAAP lookup without treating annual or YTD EPS as quarterly."""
+    unit, tags = METRICS[key]
+    gaap = payload.get("facts", {}).get("us-gaap", {})
+    spans = set()
+    for tag in tags:
+        for item in gaap.get(tag, {}).get("units", {}).get(unit, []):
+            if not (report <= item.get("filed", "") <= asof and item.get("start") and item.get("end")):
+                continue
+            try:
+                start, end = date.fromisoformat(item["start"]), date.fromisoformat(item["end"])
+            except (ValueError, TypeError):
+                continue
+            if 0 <= (date.fromisoformat(report) - end).days <= 105:
+                spans.add((end - start).days)
+    if not spans:
+        return "no recent standard fact"
+    if all(350 <= d <= 380 for d in spans):
+        return "annual only"
+    return "no usable quarter"
+
+
 def growth(a, b):
     return round(100 * (a-b) / abs(b), 1) if a is not None and b else None
 
@@ -317,6 +341,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     order = fresh + conflicts[:conflict_slots] + retries + conflicts[conflict_slots:]
     order += complete_rows + sorted(regular, key=lambda r: (queue_order(r)[:2], not r.get("ndx")))
     failures = 0
+    gaps = Counter()
     for row in order:
         ticker, report = row["s"], row["erep"]
         entry = cache.get(ticker, {})
@@ -340,6 +365,10 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                     if int(payload["cik"]) == int(cik):
                         result = extract(payload, report, asof)
                         reason = "noQuarter" if result else unmatched_reason(payload, report, asof)
+                        if row.get("fst"):
+                            for key in METRICS:
+                                if key not in result and key not in cached:
+                                    gaps[key + ": " + missing_period(payload, key, report, asof)] += 1
                     else:
                         reason = "identity"
                 saved = dict(entry.get("metrics", {}))
@@ -370,6 +399,8 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
         if row.get("fst"):
             row["secReason"] = entry.get("reason") or ("cached" if entry.get("checked") else
                                                        "unavailable" if unavailable else "queued")
+    if gaps:
+        print("SEC lookup gaps before issuer fallback (US GAAP):", dict(gaps))
     if pending or verify:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")

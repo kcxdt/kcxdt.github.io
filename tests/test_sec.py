@@ -111,6 +111,28 @@ def test_period_boundary_needs_two_verified_series():
     assert eps_issue(row) is None
 
 
+def test_revenue_can_use_including_tax_but_never_combines_different_bases():
+    report = "2026-10-26"
+    current = fact("2026-07-01", "2026-09-30", 110)
+    prior = fact("2025-07-01", "2025-09-30", 100)
+    gaap = {"RevenueFromContractWithCustomerIncludingAssessedTax": {"units": {"USD": [current]}},
+            "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [prior]}}}
+    payload = {"cik": 1, "facts": {"us-gaap": gaap}}
+    assert sec.extract(payload, report, report)["revenue"]["values"][4] is None
+    gaap["RevenueFromContractWithCustomerIncludingAssessedTax"]["units"]["USD"].append(prior)
+    assert sec.extract(payload, report, report)["revenue"]["values"][4] == 100
+    gaap["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]["USD"].append(dict(current, val=105))
+    assert sec.extract(payload, report, report)["revenue"]["values"][0] == 105
+
+
+def test_annual_eps_is_not_a_quarterly_comparison():
+    annual = dict(fact("2025-10-01", "2026-09-30", 7), form="10-K")
+    payload = {"cik": 1, "facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": [annual]}}}}}
+    assert sec.extract(payload, "2026-10-26", "2026-11-01") == {}
+    assert sec.missing_period(payload, "eps", "2026-10-26", "2026-11-01") == "annual only"
+    assert sec.missing_period(payload, "revenue", "2026-10-26", "2026-11-01") == "no recent standard fact"
+
+
 def test_sec_retries_share_budget_and_survive_one_timeout(tmp_path, monkeypatch):
     import json
     now = 1800000000
