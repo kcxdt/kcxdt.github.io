@@ -162,6 +162,16 @@ def nasdaq_qend(f):
     return None
 
 
+def _annual_pair(dates):
+    """Keep actual fiscal year ends, including 52/53-week years. Never bridge a missing quarter."""
+    if len(dates) < 5 or not dates[0] or not dates[4]:
+        return False
+    try:
+        return 350 <= (pd.Timestamp(dates[0])-pd.Timestamp(dates[4])).days <= 380
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def fundamentals_row(f):
     """Derived fundamental fields from one cached Yahoo record."""
     if not f:
@@ -172,8 +182,11 @@ def fundamentals_row(f):
     eps_seq = [_growth(epsq[i], epsq[i + 1]) for i in range(min(3, len(epsq) - 1))]
     up3 = lambda xs: len(xs) == 3 and all(x is not None and x > 0 for x in xs)
     # year-on-year growth of each of the latest 3 quarters; the weakest of the 3 is what a filter needs
-    yoy3 = lambda xs, growth=_growth: (min(g) if len(xs) >= 7 and None not in (g := [growth(xs[i], xs[i + 4]) for i in range(3)])
-                       else None)
+    def yoy3(xs, growth=_growth, ends=()):
+        if len(xs) < 7 or (ends and not all(_annual_pair(ends[i:]) for i in range(3))):
+            return None
+        gains = [growth(xs[i], xs[i + 4]) for i in range(3)]
+        return min(gains) if None not in gains else None
     # Nasdaq's quarterly history goes back ~3 fiscal years; Yahoo's is the fallback
     nrev, neps, epsh = f.get("nrev") or [], f.get("neps") or [], f.get("epsh") or []
     if not (f.get("mcap") or f.get("ind") or revq or epsq):
@@ -181,25 +194,31 @@ def fundamentals_row(f):
         # with the issuer's accounts. Those are not this security's revenue and EPS.
         nrev, neps = [], []
     dates = f.get("nends") or []
-    dated = len(dates) >= 5 and dates[0] and dates[4]
-    if dated and not 350 <= (pd.Timestamp(dates[0])-pd.Timestamp(dates[4])).days <= 380:
-        neps, nrev, dated = [], [], False
+    dated = _annual_pair(dates)
+    if dates and not dated:
+        neps, nrev = [], []
+    statement_dates = f.get("qends") or []
+    statement_pair = not statement_dates or (
+        statement_dates[0] == f.get("qend") and _annual_pair(statement_dates))
     end_n = dates[0] if dated else nasdaq_qend(f)
     aligned = bool(end_n and f.get("qend") and abs((pd.Timestamp(end_n)-pd.Timestamp(f["qend"])).days) <= 10)
-    g3r = yoy3(nrev) if aligned and len(nrev) >= 7 else yoy3(revq)
+    g3r = yoy3(nrev, ends=dates) if aligned and len(nrev) >= 7 else yoy3(revq, ends=statement_dates)
     # GAAP EPS (company accounts: Nasdaq, then Yahoo's income statement) before Yahoo's adjusted reported EPS
-    g3e, g3eb = next(((g, b) for g, b in ((yoy3(neps, eps_growth) if aligned else None, "g"), (yoy3(epsq, eps_growth), "g"), (yoy3(epsh, eps_growth), "a")) if g is not None),
+    g3e, g3eb = next(((g, b) for g, b in ((yoy3(neps, eps_growth, dates) if aligned else None, "g"),
+                     (yoy3(epsq, eps_growth, statement_dates), "g"), (yoy3(epsh, eps_growth), "a")) if g is not None),
                      (None, None))
-    yq = len(epsq) >= 5 and None not in (epsq[0], epsq[4])  # Yahoo's statement comes with its quarter end date
+    yq = statement_pair and len(epsq) >= 5 and None not in (epsq[0], epsq[4])
     end = f.get("qend") if yq else end_n
     eps = eps_yoy(epsq if yq else neps, epsh, end)
     if eps["eqv"]:
         eps["epsSource"] = "Yahoo Finance" if yq else "Nasdaq"
-        if not yq and dated:
-            eps["eqd"] = [dates[0][:7], dates[4][:7]]
+        periods = statement_dates if yq else dates
+        if periods:
+            eps["epsPeriods"] = [periods[0], periods[4]]
+            eps["eqd"] = [periods[0][:7], periods[4][:7]]
     revenue_growth = f.get("sq")
     if revenue_growth is None:
-        values = revq if len(revq) >= 5 and revq[0] is not None and revq[4] else []
+        values = revq if statement_pair and len(revq) >= 5 and revq[0] is not None and revq[4] else []
         if not values and dated and dates[0] == f.get("qend") and len(nrev) >= 5 and nrev[4]:
             values = nrev
         if values and values[0] is not None:
@@ -393,6 +412,8 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
         row.update(fundamentals_row(record))
         if record.get("_lastGood"):
             row["lastGood"] = record["_lastGood"]
+        if record.get("_instAt"):
+            row["instFetched"] = ny_day(record["_instAt"])
         if record.get("_nq_ts"):
             row["nasdaqFetched"] = ny_day(record["_nq_ts"])
         if row.get("beta") is None:

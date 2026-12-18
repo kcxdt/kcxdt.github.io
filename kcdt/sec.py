@@ -4,6 +4,7 @@ import math
 import os
 import time
 from datetime import date, timedelta
+from itertools import zip_longest
 from pathlib import Path
 
 import requests
@@ -170,10 +171,48 @@ def growth(a, b):
     return round(100 * (a-b) / abs(b), 1) if a is not None and b else None
 
 
+def _dated_pair(m):
+    periods, values = m.get("periods") or [], m.get("values") or []
+    if len(periods) < 5 or len(values) < 5 or periods[0] != m.get("end"):
+        return False
+    try:
+        days = (date.fromisoformat(periods[0]) - date.fromisoformat(periods[4])).days
+        return 350 <= days <= 380 and all(math.isfinite(values[i]) for i in (0, 4))
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def _comparable_pair(m):
+    return _dated_pair(m) and m["values"][4] != 0
+
+
+def _complete(metrics):
+    for k in METRICS:
+        if not _comparable_pair(metrics.get(k) or {}):
+            return False
+    return (metrics["eps"]["end"] == metrics["revenue"]["end"]
+            and metrics["eps"]["periods"][4] == metrics["revenue"]["periods"][4])
+
+
+def _verified_period(row, metrics):
+    """A filed quarterly pair may end a few days across a vendor's calendar month boundary."""
+    if row.get("fst"):
+        return metrics
+    expected = row["qend"]
+    if _complete(metrics):
+        actual = metrics["eps"]["end"]
+        if abs((date.fromisoformat(actual) - date.fromisoformat(expected)).days) <= 7:
+            return metrics
+    return {key: series for key, series in metrics.items() if series["end"] == expected}
+
+
 def apply(row, metrics):
     old_end = row.get("qend") or ""
     newest = max((m["end"] for m in metrics.values()), default="")
-    if not newest or newest < old_end:
+    if not newest:
+        return
+    if newest < old_end and (row.get("fst") or not _complete(metrics)
+                             or (date.fromisoformat(old_end)-date.fromisoformat(newest)).days > 7):
         return
     same_period = newest == old_end
     details = {}
@@ -181,6 +220,9 @@ def apply(row, metrics):
     for key in METRICS:
         m = metrics.get(key)
         vals = m["values"] if m and m["end"] == newest else [None] * 7
+        if vals[4] is not None and not _dated_pair(m):
+            vals = list(vals)
+            vals[4] = None
         if same_period and (vals[0] is None or vals[4] is None):
             continue
         comparable = growth(vals[0], vals[4])
@@ -197,11 +239,13 @@ def apply(row, metrics):
             if row.get("eqv") and same_period and vals[4] is not None and row["eqv"] != [round(vals[0], 2), round(vals[4], 2)]:
                 row["epsDifference"] = row["eqv"]
             row.pop("eqd", None)
+            row.pop("epsPeriods", None)
             row["epsSource"] = ("公司公告" if m.get("source") == "issuer" else "SEC") if vals[0] is not None else None
             row.update(eps_yoy(vals, [], newest), g3e=minimum,
                        g3eb="g" if minimum is not None else None, eps3=rising)
             if vals[4] is not None:
                 row["eqd"] = [newest[:7], m["periods"][4][:7]]
+                row["epsPeriods"] = [newest, m["periods"][4]]
         else:
             row["revenueSource"] = "全年減首九個月" if m and m.get("derived") else "公司公告" if m and m.get("source") == "issuer" else "SEC"
             if vals[0] is None:
@@ -219,7 +263,7 @@ def apply(row, metrics):
     row["secQuarter"] = dict(end=newest, metrics=details)
     if not same_period:
         row["ni"] = None  # cached quarterly net income belongs to the old period
-    if len(details) == 2 and all(m["comparable"] for m in details.values()):
+    if _complete(metrics) and all(m["comparable"] for m in details.values()):
         row["qend"] = newest
         row.pop("fst", None)
 
@@ -250,21 +294,36 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     calls = 0
     unavailable = False
     directory = cache.get("_directory", {})
-    # Reuse complete cached results without repeatedly consuming the daily budget.
-    def priority(row):
-        mismatch = row.get("eqd") and row["eqd"][0] != (row.get("qend") or "")[:7]
-        return (not bool(mismatch), not row.get("ndx"), row["erep"], row["s"])
-
-    # Pending reports get the budget first, including due retries. Rechecking
-    # already populated NDX rows must not crowd out the actual backlog.
-    for row in sorted(pending + verify, key=lambda r: (not r.get("fst"), queue_order(r)[:2], priority(r))):
+    # Keep first lookups first. Reserve part of the retry budget for conflicted
+    # EPS rows so repeated missing filings cannot starve them indefinitely.
+    fresh, need_eps, need_revenue, other, complete_rows = [], [], [], [], []
+    for r in pending:
+        if not queue_order(r)[0]:
+            fresh.append(r)
+            continue
+        metrics = cache[r["s"]].get("metrics", {})
+        if _complete(metrics):
+            complete_rows.append(r)
+        elif _comparable_pair(metrics.get("revenue", {})) and not _comparable_pair(metrics.get("eps", {})):
+            need_eps.append(r)
+        elif _comparable_pair(metrics.get("eps", {})) and not _comparable_pair(metrics.get("revenue", {})):
+            need_revenue.append(r)
+        else:
+            other.append(r)
+    retries = [r for group in zip_longest(need_eps, need_revenue, other) for r in group if r]
+    conflicts = [r for r in verify if r.get("eqd") and r["eqd"][0] != r["qend"][:7]]
+    regular = [r for r in verify if not r.get("eqd") or r["eqd"][0] == r["qend"][:7]]
+    conflict_slots = max_calls // 4
+    order = fresh + conflicts[:conflict_slots] + retries + conflicts[conflict_slots:]
+    order += complete_rows + sorted(regular, key=lambda r: (queue_order(r)[:2], not r.get("ndx")))
+    failures = 0
+    for row in order:
         ticker, report = row["s"], row["erep"]
         entry = cache.get(ticker, {})
         if entry.get("report") != report or entry.get("asof", "") > asof:
             entry = {}
         cached = entry.get("metrics", {})
-        complete = all(cached.get(k) and cached[k]["values"][4] is not None
-                       and cached[k]["end"] == max(m["end"] for m in cached.values()) for k in METRICS)
+        complete = _complete(cached)
         retry = 7*86400 if complete else 43200
         if not unavailable and calls < max_calls and time.monotonic() < deadline and now - entry.get("checked", 0) >= retry:
             try:
@@ -288,14 +347,16 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                     if series["end"] >= saved.get(key, {}).get("end", ""):
                         saved[key] = series
                 entry = cache[ticker] = dict(checked=now, asof=asof, report=report, metrics=saved, reason=reason)
+                failures = 0
             except requests.HTTPError as err:
-                if err.response.status_code == 404 and directory.get("ids"):
+                if err.response is not None and err.response.status_code == 404 and directory.get("ids"):
                     entry = cache[ticker] = dict(entry, checked=now, asof=asof, report=report, reason="noFacts")
                 else:
                     unavailable = True
                 print("SEC quarterly lookup:", ticker, err)
-            except (requests.RequestException, ValueError, KeyError) as err:
-                unavailable = True
+            except (requests.RequestException, ValueError, KeyError, TypeError) as err:
+                failures += 1
+                unavailable = failures >= 3 or not directory.get("ids")
                 print("SEC quarterly lookup:", ticker, err)
         metrics = dict(entry.get("metrics", {}))
         # Filed earnings release: verified fallback for this specific BOH quarter.
@@ -303,10 +364,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
             metrics["eps"] = dict(end="2026-09-30", values=[1.49, 1.47, None, None, 1.20, None, None],
                                   periods=["2026-09-30", "2026-06-30", None, None, "2025-09-30", None, None], url=BOH_RELEASE)
         metrics = issuer_metrics(ticker, report, metrics)
-        if row.get("fst") or any(m["end"] == row.get("qend") for m in metrics.values()):
-            if not row.get("fst"):
-                metrics = {k: m for k, m in metrics.items() if m["end"] == row["qend"]}
-            apply(row, metrics)
+        apply(row, _verified_period(row, metrics))
         if not row.get("fst"):
             row.pop("secReason", None)
         if row.get("fst"):
