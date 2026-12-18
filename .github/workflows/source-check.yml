@@ -26,4 +26,5 @@ jobs:
       - name: Verify isolated mobile widgets
         run: |
           pip install playwright
+          python -m playwright install chromium --only-shell
           python tests/check_widgets.py

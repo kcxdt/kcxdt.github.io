@@ -56,3 +56,17 @@ if __name__ == "__main__":
     check("ATLAS", "https://www.atlas-stocks.com/embed/earnings/week?market=US&lang=en&theme=dark&rows=6",
           lambda r: "ATLAS" in r.text and r.headers.get("X-Frame-Options","embeddable"))
     check("TradingView", "https://s3.tradingview.com/external-embedding/embed-widget-timeline.js",lambda r: len(r.content))
+    from kcdt import agency, news
+    from datetime import date, timedelta
+    rows = news.official_feeds()
+    print("Verified releases", len(rows), sorted({r["via"] for r in rows}))
+    assert rows and all(item["via"] in {"fed", "bea"} for item in rows)
+    days = [(date.fromisoformat(today) + timedelta(days=i)).isoformat() for i in range(80)]
+    dates = agency.bea_events(requests.get(agency.BEA, timeout=12).text, days)
+    print("Verified BEA events", len(dates))
+    assert dates
+    r = requests.post(agency.BLS, json={"seriesid": ["CUSR0000SA0","CUUR0000SA0","CES0000000001","LNS14000000"]}, timeout=12)
+    series = agency.observations(r.json())
+    for code, lag in (("CUSR0000SA0",1), ("CUUR0000SA0",12), ("CES0000000001",1), ("LNS14000000",0)):
+        assert agency.actual((code, max(series[code]), lag), series)
+    print("Verified BLS calculations", len(series))

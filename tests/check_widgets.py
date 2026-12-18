@@ -4,11 +4,15 @@ from playwright.sync_api import sync_playwright
 
 
 with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(channel="chrome")
+    browser = playwright.chromium.launch()
     page = browser.new_page(viewport={"width":390, "height":820})
     widgets = ["earnings", "news", "calendar"]
-    page.set_content("".join(f'<details data-market-widget="{key}"><summary>{key}</summary><div data-frame></div></details>'
-                             for key in widgets))
+    markup = "".join(f'<details data-market-widget="{key}"><summary>{key}</summary><div data-frame></div></details>'
+                             for key in widgets)
+    page.route("https://preview.invalid/", lambda route: route.fulfill(content_type="text/html", body=markup))
+    page.goto("https://preview.invalid/")
+    page.on("pageerror", lambda error: print("Widget error", str(error)[:130]))
+    page.on("response", lambda r: print("Frame status", r.status, r.url.split("?")[0][:104]) if r.request.resource_type == "document" else None)
     page.add_script_tag(path=str(Path("kcdt/static/market-widgets.js").resolve()))
     assert not page.locator("iframe").count()
     for key in widgets:
