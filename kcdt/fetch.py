@@ -631,14 +631,14 @@ def _cap_bn(x):
         return None
 
 
-def _earn_rows(day, tries=3, far=False):
+def _earn_rows(day, tries=2, far=False):
     """One day of Nasdaq's earnings calendar. A failed request is tried again: a day lost here would drop every
     company reporting that day from the calendar (and from 「明日出業績」).
     far: a day many weeks ahead, where an answer with no data just means Nasdaq has nothing listed that far out
     yet, so it isn't asked again (seven such days cost over two minutes of retries per build)."""
     for i in range(tries):
         try:
-            r = requests.get(f"https://api.nasdaq.com/api/calendar/earnings?date={day}", headers=NASDAQ_UA, timeout=8)
+            r = requests.get(f"https://api.nasdaq.com/api/calendar/earnings?date={day}", headers=NASDAQ_UA, timeout=(3, 5))
             r.raise_for_status()
             data = r.json().get("data")
             if data is None:
@@ -683,8 +683,8 @@ def earnings_calendar(days=63, back=100, cache_file=None, today=None):
     far = start + pd.Timedelta(days=42)
     fetched = dict.fromkeys(ask)
     with ThreadPoolExecutor(4) as ex:
-        for start_at in range(0, len(ask), 8):
-            batch = ask[start_at:start_at + 8]
+        for start_at in range(0, len(ask), 4):
+            batch = ask[start_at:start_at + 4]
             fetched.update(zip(batch, ex.map(lambda d: _earn_rows(d.strftime("%Y-%m-%d"), far=d >= far), batch)))
             if all(fetched[d] is None for d in batch):
                 print(f"earnings calendar: source unavailable, {len(ask)-start_at-len(batch)} dates deferred")
@@ -806,17 +806,18 @@ def _nasdaq_utc(day, hhmm, now=None):
         return None
 
 
-def _econ_day(ask, tries=2):
+def _econ_day(ask, tries=1):
     """US rows Nasdaq files under date=`ask`, or None when the request failed."""
     for i in range(tries):
         try:
-            r = requests.get(f"https://api.nasdaq.com/api/calendar/economicevents?date={ask}", headers=NASDAQ_UA, timeout=30)
+            r = requests.get(f"https://api.nasdaq.com/api/calendar/economicevents?date={ask}", headers=NASDAQ_UA, timeout=(3, 5))
             r.raise_for_status()
             rows = ((r.json().get("data") or {}).get("rows")) or []
-            return [x for x in rows if x.get("country") == "United States"]
+            return [x for x in rows if isinstance(x, dict) and x.get("country") == "United States" and x.get("eventName")]
         except Exception as e:
             print(f"economic calendar failed ({i + 1}/{tries}):", ask, e)
-            time.sleep(3)
+            if i + 1 < tries:
+                time.sleep(1)
     return None
 
 
@@ -831,7 +832,7 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
     rows the site shows now), else `days_file` (kept with the builds' cache)."""
     today = pd.Timestamp(today or pd.Timestamp.now(tz="America/New_York").date())
     monday = today - pd.Timedelta(days=today.weekday())
-    clean = lambda x: None if (x or "").replace("&nbsp;", "").strip() == "" else x.strip()
+    clean = lambda x: str(x).replace("&nbsp;", "").strip() or None if x is not None else None
     kept = {}
     dpath = pathlib.Path(days_file) if days_file else None
     if dpath and dpath.exists():
@@ -839,7 +840,8 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             kept = json.loads(dpath.read_text())
         except Exception:
             kept = {}
-    keep_fields = ("d", "u", "e", "a", "c", "p", "checkedAt", "series", "official", "per", "ref", "schedule")
+    keep_fields = ("d", "u", "e", "a", "c", "p", "checkedAt", "series", "official", "per", "ref", "schedule",
+                   "scheduleAt", "labelCheck", "unconf", "calendarAt")
     previous = list(prev or [])
     shown = {}  # the rows the site shows now
     for r in previous:
@@ -847,25 +849,39 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             shown.setdefault(r["d"], []).append({k: r[k] for k in keep_fields if k in r})
     kept = {**kept, **shown}  # the site is never older than the file
     days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(monday, periods=10)]
-    got = {}
+    got = dict.fromkeys(days)
     checked_at = {}
-    for day in days:
+    # Visit today's releases first. Two consecutive network failures trip the
+    # breaker for this run only; a valid empty holiday is not a network failure.
+    order = sorted(days, key=lambda d: abs((pd.Timestamp(d) - today).days)) if agencies else days
+    failures = 0
+    for day in order:
         got[day] = _econ_day((pd.Timestamp(day) + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))
         checked_at[day] = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz="UTC")).isoformat()
-        time.sleep(0.5)
-    sig = lambda rows: sorted((x.get("gmt"), x.get("eventName"), x.get("previous")) for x in rows) if rows else None
+        failures = failures + 1 if got[day] is None else 0
+        if agencies and failures >= 2:
+            print("Calendar timeout budget reached, continuing with official sources and saved days")
+            break
+        time.sleep(0.3)
+    sig = lambda rows: sorted(tuple(str(x.get(k) or "") for k in ("gmt", "eventName", "previous")) for x in rows) if rows else None
     # A fresh runner may have no cache for a day the provider temporarily omits.
-    missing = {day for i, day in enumerate(days) if not kept.get(day) and
+    missing = {day for i, day in enumerate(days) if (not kept.get(day) or (agencies and day not in shown)) and
                (not got[day] or (i+1 < len(days) and sig(got[day]) == sig(got[days[i+1]])))}
     if missing and published_url:
         try:
-            response = requests.get(published_url, timeout=15)
+            published = {}
+            response = requests.get(published_url, timeout=(3, 6))
             response.raise_for_status()
             for row in response.json().get("econ", []):
                 if row.get("d") in missing and row.get("scheduleOnly"):
                     previous.append(row)
                 elif row.get("d") in missing and row.get("e") and not row.get("hol"):
-                    kept.setdefault(row["d"], []).append({k: row[k] for k in keep_fields if k in row})
+                    published.setdefault(row["d"], []).append({k: row[k] for k in keep_fields if k in row})
+            for day, items in published.items():
+                # A newer intraday refresh may have actuals absent in the close cache.
+                latest = lambda group: max((r.get("checkedAt") or "" for r in group), default="")
+                if latest(items) >= latest(kept.get(day) or []):
+                    kept[day] = items
         except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
             print("previous economic calendar unavailable:", exc)
     out = []
@@ -876,10 +892,21 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
                else "empty" if not rows and kept.get(day) else None)
         if why:
             print(f"economic calendar: {day} {why}, keeping the last good copy ({len(kept.get(day) or [])} rows)")
-            out += [dict(r) for r in kept.get(day) or []]
+            out += [dict(r, retained=True) for r in kept.get(day) or []]
             continue
-        rows = [dict(d=day, checkedAt=checked_at[day], u=_nasdaq_utc(day, x.get("gmt"), now), e=clean(x.get("eventName")),
+        rows = [dict(d=day, checkedAt=checked_at[day], calendarAt=checked_at[day], u=_nasdaq_utc(day, x.get("gmt"), now), e=clean(x.get("eventName")),
                      a=clean(x.get("actual")), c=clean(x.get("consensus")), p=clean(x.get("previous"))) for x in rows]
+        # A temporary partial response must not blank an already released
+        # number. Match a unique event, including period clues, never row order.
+        def match(r):
+            return tuple(r.get(k) for k in ("d", "u", "e", "p", "c"))
+        older = kept.get(day) or []
+        for row in rows:
+            if row["a"] is not None:
+                continue
+            pairs = [r for r in older if match(r) == match(row)]
+            if len(pairs) == 1 and pairs[0].get("a") and sum(match(r) == match(row) for r in rows) == 1:
+                row.update(pairs[0], retained=True)
         kept[day] = rows
         out += [dict(r) for r in rows]
     if dpath:
@@ -894,12 +921,19 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             memory = json.loads(path.read_text())
         except Exception:
             memory = {}
-    ff = forexfactory()
-    label(out, ff, memory, bls_changes)
+    try:
+        ff = forexfactory()
+        label(out, ff, memory, bls_changes)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, requests.RequestException) as exc:
+        print("Calendar labels unavailable:", type(exc).__name__)
+        ff = []
     if agencies:
         from .agency import enhance
         stamp = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz="UTC"))
+        if stamp.tzinfo is None:
+            stamp = stamp.tz_localize("UTC")
         enhance(out, days, stamp.to_pydatetime(), previous)
+        out.sort(key=lambda row: (row["d"], row.get("u") or ""))
     if path:
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(memory, ensure_ascii=False, indent=1, sort_keys=True))

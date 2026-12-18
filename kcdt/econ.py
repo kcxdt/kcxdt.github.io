@@ -139,7 +139,7 @@ def bls_changes(names):
     year = pd.Timestamp.now().year
     try:
         r = requests.post(BLS_URL, json={"seriesid": sorted({x for v in want.values() for x in v}),
-                                         "startyear": str(year - 2), "endyear": str(year)}, timeout=40)
+                                         "startyear": str(year - 2), "endyear": str(year)}, timeout=(3, 6))
         series = {x["seriesID"]: {(int(d["year"]), int(d["period"][1:])): float(d["value"]) for d in x["data"]
                                   if re.fullmatch(r"M(0[1-9]|1[0-2])", d["period"])}
                   for x in r.json()["Results"]["series"]}
@@ -163,7 +163,7 @@ def bls_changes(names):
 def forexfactory():
     """This week's US rows from ForexFactory: [{t (UTC), title, impact, forecast, previous}], or [] on failure."""
     try:
-        r = requests.get(FF_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+        r = requests.get(FF_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=(3, 5))
         rows = r.json()
     except Exception as e:
         print("forexfactory failed:", e)
@@ -220,6 +220,7 @@ def label(rows, ff, memory=None, official=None):
             m = re.search(r"\b(m/m|y/y|q/q)\b", best["title"])
             if m and pct(r):
                 r["per"] = PER[m.group(1)]
+            r["labelCheck"] = True
             r["imp"] = {"High": 3, "Medium": 2}.get(best["impact"])
     # 2) Remembered numbers: this row's previous was a confirmed row's actual
     for r in rows:

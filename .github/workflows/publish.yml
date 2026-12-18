@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('preview-{0}', github.run_id) || 'pages' }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   render:

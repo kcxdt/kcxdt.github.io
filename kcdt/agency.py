@@ -53,9 +53,9 @@ def merge_schedule(rows, events, checked):
                 # Calendar releases with an actual already attached must never
                 # be pushed into the future by a changed release time.
                 if not row.get("a") or stamp == row.get("u"):
-                    row.update(u=stamp, schedule="BEA")
+                    row.update(u=stamp, schedule="BEA", scheduleAt=checked)
         else:
-            rows.append(dict(d=day, u=stamp, e=group, imp=3, schedule="BEA", scheduleOnly=True,
+            rows.append(dict(d=day, u=stamp, e=group, imp=3, schedule="BEA", scheduleOnly=True, scheduleAt=checked,
                              a=None, c=None, p=None, checkedAt=checked, src="https://www.bea.gov/news/schedule/full"))
 
 
@@ -122,14 +122,17 @@ def enhance(rows, days, now, previous=()):
     try:
         response = requests.get(BEA, headers=AGENT, timeout=(3, 6))
         response.raise_for_status()
-        merge_schedule(rows, bea_events(response.content.decode("utf-8-sig"), days), checked)
+        text = response.content.decode("utf-8-sig")
+        if "BEGIN:VEVENT" not in text:
+            raise ValueError("invalid BEA calendar")
+        merge_schedule(rows, bea_events(text, days), checked)
     except ERRORS as exc:
         print("BEA schedule deferred:", type(exc).__name__)
         present = {(r["d"], r["e"]) for r in rows}
         for old in previous:
             key = old.get("d"), old.get("e")
             if old.get("scheduleOnly") and old.get("schedule") == "BEA" and key[0] in days and key not in present:
-                rows.append(dict(old))
+                rows.append(dict(old, retained=True))
                 present.add(key)
     try:
         requests_by_row = [(row, series_request(row, now)) for row in rows]
@@ -157,6 +160,26 @@ def enhance(rows, days, now, previous=()):
             # Keep original release numbers on revisions and unit mismatches.
             if row.get("a") and row["a"] != value:
                 continue
+            row.pop('retained', None)
             row.update(a=value, official="BLS", series=req[0], checkedAt=checked)
     except ERRORS as exc:
         print("BLS observation deferred:", type(exc).__name__)
+
+
+def save_calendar(data, rows, now=None):
+    """Track an attempted refresh separately from verifiable per-release timestamps."""
+    at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    data["econ_checked"] = at.isoformat(timespec="seconds").replace("+00:00", "Z")
+    if rows:
+        data["econ"] = rows
+    events = [r for r in data.get("econ", []) if not r.get("hol")]
+    valid = []
+    for r in events:
+        try:
+            t = datetime.fromisoformat(r["checkedAt"].replace("Z", "+00:00"))
+            if t.tzinfo and t <= at:
+                valid.append(t)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            continue
+    data["econ_t"] = max(valid).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if valid else None
+    data["econ_retained"] = sum(bool(r.get("retained")) or not rows for r in events)

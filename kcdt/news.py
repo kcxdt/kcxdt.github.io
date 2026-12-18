@@ -123,6 +123,17 @@ def _filings(data, now, *, tag_tech=False):
     # These are dated report links already verified by the quarterly pipeline, not timestamped RSS items.
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     for s in data.get("stocks", []):
+        if tag_tech and s.get("sec") == "Technology":
+            for item in s.get("secReports", []):
+                link = item.get("link")
+                try:
+                    filed = date.fromisoformat(item.get("day"))
+                except (ValueError, TypeError):
+                    continue
+                if (today - WINDOW < filed <= today and _link(link, "edgar")
+                        and urlsplit(link).path.startswith("/Archives/edgar/data/")):
+                    yield dict(t=filed.isoformat(), cat="Technology", src="SEC EDGAR", via="edgar", link=link,
+                               title=f"{s['s']} · 8-K 公司公告（{filed}）", form="8-K")
         quarter = s.get("secQuarter") or {}
         try:
             day = date.fromisoformat(s.get("erep"))

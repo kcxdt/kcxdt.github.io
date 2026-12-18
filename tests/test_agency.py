@@ -81,4 +81,4 @@ def test_temporary_outage_does_not_mix_periods_or_drop_verified_rows(monkeypatch
     rows = [row, dict(row, per="按年")]
     agency.enhance(rows, [row["d"]], NOW, [old, gdp])
     assert rows[0] == old and rows[1]["a"] is None and "official" not in rows[1]
-    assert rows[2:] == [gdp]
+    assert rows[2:] == [dict(gdp, retained=True)]

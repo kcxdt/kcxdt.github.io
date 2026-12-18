@@ -352,8 +352,8 @@ def main():
     data = json.loads(path.read_text(encoding="utf-8"))
     brief, econ = build_brief(data, now)
     publish(brief, os.environ.get("KCDT_HISTORY"))
-    if econ:  # the brief fetched a fresh calendar: the 經濟 page gets it too
-        data["econ"], data["econ_t"] = econ, now_utc()
+    from .agency import save_calendar
+    save_calendar(data, econ)
     from .nq import update as update_nq
     update_nq(data)
     data["pm_t"], data["pm_d"] = brief["t"], brief["d"]

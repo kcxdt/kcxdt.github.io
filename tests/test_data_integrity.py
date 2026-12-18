@@ -121,6 +121,6 @@ def test_calendar_outage_keeps_previous_and_upcoming_days(tmp_path, monkeypatch)
     calls = []
     monkeypatch.setattr(fetch, "_earn_rows", lambda day, **kw: calls.append(day))
     upcoming, past = fetch.earnings_calendar(today="2026-12-15", cache_file=path)
-    assert len(calls) == 8 and "2026-12-15" in calls
+    assert len(calls) == 4 and set(calls) == {"2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"}
     assert past == {"ABC": "2026-12-14"}
     assert upcoming["XYZ"] == ["2026-12-29", "amc", 10., "2026-12-12", True]
