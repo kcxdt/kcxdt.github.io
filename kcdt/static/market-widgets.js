@@ -26,17 +26,17 @@
       const config = {width:'100%', height:434, locale:'zh_TW', colorTheme:theme, isTransparent:true};
       if (type === 'news') Object.assign(config,{feedMode:'market', market:'stock', displayMode:'regular'});
       else Object.assign(config,{importanceFilter:'0,1', countryFilter:'us'});
-      frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head>' +
-        '<body style="margin:0"><div class="tradingview-widget-container">' +
-        '<div class="tradingview-widget-container__widget"></div>' +
-        '<div class="tradingview-widget-copyright"><a href="' + url + '" rel="noopener nofollow" target="_blank">' +
-        '<span class="blue-text">' + title + '</span></a></div>' +
-        '<script async src="https://s3.tradingview.com/external-embedding/embed-widget-' + name + '.js">' +
-        JSON.stringify(config) + '</script></div></body></html>';
+      // Only the provider's HTTPS origin runs scripts. A sandboxed srcdoc
+      // inheriting this site's origin would expose local account storage.
+      frame.sandbox.add('allow-same-origin');
+      config.height = '100%';
+      frame.src = 'https://www.tradingview-widget.com/embed-widget/' + name +
+        '/?locale=zh_TW#' + encodeURIComponent(JSON.stringify(config));
     }
     const link = document.createElement('a');
     link.href = url;
-    link.textContent = title + ' ↗';
+    link.textContent = title;
+    if (type !== 'earnings') link.className = 'tradingview-widget-copyright';
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     host.replaceChildren(frame, link);

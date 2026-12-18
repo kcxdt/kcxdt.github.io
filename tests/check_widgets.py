@@ -11,7 +11,8 @@ with sync_playwright() as playwright:
                              for key in widgets)
     page.route("https://preview.invalid/", lambda route: route.fulfill(content_type="text/html", body=markup))
     page.goto("https://preview.invalid/")
-    page.on("pageerror", lambda error: print("Widget error", str(error)[:130]))
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)[:130]))
     page.on("response", lambda r: print("Frame status", r.status, r.url.split("?")[0][:104]) if r.request.resource_type == "document" else None)
     page.add_script_tag(path=str(Path("kcdt/static/market-widgets.js").resolve()))
     assert not page.locator("iframe").count()
@@ -20,8 +21,11 @@ with sync_playwright() as playwright:
         box.locator("summary").click()
         box.locator("iframe").wait_for(state="visible")
     page.wait_for_timeout(9000)
+    assert len(page.frames) == 4
     for frame in page.frames[1:]:
         print("Widget", frame.url.split("?")[0].split("#")[0][:100], "text length", len(frame.locator("body").inner_text() or ""))
+        assert len(frame.locator("body").inner_text().strip()) > 80
+    assert not errors, errors
     for key in widgets:
         box = page.locator(f'[data-market-widget="{key}"]')
         assert box.locator("iframe").count() == 1
