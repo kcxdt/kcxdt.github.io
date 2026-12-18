@@ -10,6 +10,8 @@ import requests
 
 from .__main__ import MIN_COVERAGE, OUT, SITE, price_day, write_page
 from .checks import run as run_checks
+from .fetch import headlines
+from .news import update_news
 from .mkt import NY, close_minute, is_trading_day
 
 
@@ -60,6 +62,10 @@ def main(now=None):
     fallback = "--same-close" in sys.argv
     validate(data, response.json(), now, fallback)
     check_files(OUT, data)
+    # A saved zero-item feed cannot recover by re-rendering alone. Never refresh
+    # a same-close price fallback or change the original market timestamps.
+    if not fallback and data.get("news") == []:
+        update_news(data, headlines())
     data["checks"] = run_checks(data, now=now)
     write_page(data)
     label = "Daily update · 沿用同日已發布快照" if fallback else "只發布網站程式"

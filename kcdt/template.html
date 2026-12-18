@@ -1551,6 +1551,28 @@ const pastDue = s => !!s.eold && !(s.erep && s.erep>=s.eold);
 // Fundamentals coverage, one definition everywhere: [any fundamentals, every field the default screener reads]
 let FCOV = D.fcov || [0,0];
 const nfmt = n => n.toLocaleString('en-US');
+const newsProviders={nasdaq:'Nasdaq',fed:'Federal Reserve',nvidia:'NVIDIA',amd:'AMD',edgar:'SEC EDGAR'};
+function newsSources(rows=D.news||[]){
+  const keys=[...new Set(rows.map(r=>r.via||'nasdaq').filter(k=>Object.hasOwn(newsProviders,k)))];
+  return keys.length?keys:['nasdaq'];
+}
+function newsState(rows=D.news||[],all=true){
+  if(!rows.length)return '未有近期資料';
+  const notes=[];
+  if(rows.some(n=>n.via&&n.via!=='nasdaq')) notes.push('備用來源');
+  if(rows.some(n=>n.saved)) notes.push('沿用上次資料');
+  if(all&&D.news_checked&&new Set(rows.map(r=>r.cat)).size<3) notes.push('部分分類未有資料');
+  return notes.join(' · ');
+}
+function acceptNews(feed){
+  if(!Array.isArray(feed.news))return;
+  if(feed.news_checked){
+    if(!(Date.parse(feed.news_checked)>Date.parse(D.news_checked||D.news_t||'1970-01-01')))return;
+    D.news_checked=feed.news_checked;
+  }else if(D.news_checked||!feed.news?.length||!feed.news_t||feed.news_t<=(D.news_t||''))return;
+  D.news=feed.news;
+  D.news_t=feed.news_t||null;
+}
 let fcovTxt = '';
 // One status row for every page: 價格截至／新聞更新／待更新, the exact times one tap away
 const drawStamps = () => { const box=$('stamps'), open=box.open, ck=k=>(D.checks||[]).find(c=>c.k===k), late=ck('late'), fill=ck('fill');
@@ -1559,7 +1581,7 @@ const drawStamps = () => { const box=$('stamps'), open=box.open, ck=k=>(D.checks
   const dot=$('side-dot')?$('side-dot').className:'';
   box.innerHTML = `<summary><span class="dot ${dot}"></span>`
     + `<span class="nw">${fill&&fill.n&&$('stale').hidden?'大部分收市價已更新：':'價格截至 '}<b>${D.asof.slice(5)}（${'日一二三四五六'[new Date(D.asof+'T12:00:00Z').getUTCDay()]}）收市</b></span><i>｜</i>`
-    + `<span class="nw">新聞更新 <b>${hkFmt(D.news_t)}</b></span><i>｜</i>`
+    + `<span class="nw">${newsState()?'新聞上次擷取':'新聞更新'} <b>${hkFmt(D.news_t)}</b></span><i>｜</i>`
     + `<span class="d">待更新：${todo.length?todo.join('、'):'冇'}</span><span class="m nw">待更新 ${todo.length?`${todo.length} 項`:'冇'}</span>`
     + `<u>詳情</u></summary><ul>`
     + `<li>價格：美東 ${D.asof} 美股收市 · 網站更新 ${hkFmt(D.built)}（香港時間）</li>`
@@ -3327,7 +3349,7 @@ DRAW.about = () => {
     ['營收／EPS（基本面）',D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
     ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">${D.asof} 之前嘅預計日，Nasdaq 日曆未見實際 EPS；${S.filter(pastDue).map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據','Nasdaq、ForexFactory（對照按月／按年）',hkFmt(D.econ_t||D.news_t),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc?spill(1,[late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
-    ['市場新聞','Nasdaq',hkFmt(D.news_t),`${(D.news||[]).length} 條`, (D.news||[]).length?spill(0,'正常'):spill(2,'拎唔到')],
+    ['市場新聞',newsSources().map(k=>newsProviders[k]).join('、'),hkFmt(D.news_t),`${(D.news||[]).length} 條`, newsState()?spill(D.news?.length?1:2,newsState()):spill(0,'正常')],
     ['盤前需知','Yahoo Finance（延遲報價）、US Treasury、Nasdaq','<span id="ab-pm-t">讀取中…</span>','美股交易日紐約時間約 05:50 整理一次 · <span id="ab-pm">讀取中…</span>','<span id="ab-pm-st"></span>'],
     ['恐懼與貪婪指數','CNN',hkFmt(D.built),D.fng?`${Math.round(D.fng.score)}`:'—', D.fng?spill(0,'正常'):spill(2,'拎唔到')],
     ['歷史快照','KCDT 每日收市後保存','<span id="ab-hx-t">—</span>','<span id="ab-hx">讀取中…</span>','<span id="ab-hx-state">讀取中…</span>']];
@@ -3339,6 +3361,7 @@ DRAW.about = () => {
       const source=c.k==='econ'||c.k==='news'?c.k:null;
       if(!source)return c;
       const count=(D[source]||[]).length;
+      if(source==='news'&&newsState())return {...c,n:count,lv:1,t:`市場新聞：${count} 項 · ${newsState()} · 上次擷取 ${hkFmt(D.news_t)}`};
       return {...c,n:count,lv:count?0:1,t:`${source==='econ'?'經濟數據':'市場新聞'}：${count} 項 · ${hkFmt(D[source+'_t'])}${count?'':' · 等待更新'}`};
     });
     const P=pageChecks(old, past, pmc), C=latestCounts.concat(P).sort((a,b)=>b.lv-a.lv), nbad=C.filter(c=>c.lv>0).length;
@@ -3498,8 +3521,13 @@ function drawNews(){
   $('newscat').innerHTML=NEWSCAT.map(([k,l])=>`<button class="tog" data-c="${k}" aria-pressed="${k===newsCat}">${l}</button>`).join('');
   $('newscat').querySelectorAll('button').forEach(b=>b.onclick=()=>{newsCat=b.dataset.c;drawNews()});
   const CZ=Object.fromEntries(NEWSCAT);
-  $('news').innerHTML = L.map(n=>`<li><a href="${n.link}" target="_blank" rel="noopener">${esc(unent(n.title))}</a><span class="muted small">${n.t?hkFmt(n.t):''} · ${CZ[n.cat]||''} · ${esc(n.src)}</span></li>`).join('') || '<li class="muted">今次拎唔到呢類新聞。</li>';
-  $('newsnote').textContent = N.length?`${L.length} 條 · 最後擷取：${D.news_t?hkFmt(D.news_t)+' 香港時間':'—'}`:'';
+  $('news').innerHTML = L.map(n=>{
+    const stamp=n.via==='edgar'?esc(n.t)+' 美東業績日':hkFmt(n.t);
+    const note=n.saved?` · 沿用 ${hkFmt(n.at)} 擷取`:n.via&&n.via!=='nasdaq'?' · 備用':'';
+    return `<li><a href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${esc(unent(n.title))}</a><span class="muted small">${stamp} · ${CZ[n.cat]||''} · ${esc(n.src)}${note}</span></li>`;
+  }).join('') || '<li class="muted">今次拎唔到呢類新聞。</li>';
+  const stamp=L.map(n=>n.at||D.news_t).filter(Boolean).sort().pop();
+  $('newsnote').textContent=[`${L.length} 條`,newsState(L,newsCat==='all'),stamp&&`最後擷取：${hkFmt(stamp)} 香港時間`].filter(Boolean).join(' · ');
 }
 DRAW.news = () => {
   $('ec-key').onclick=()=>{econAll=false;setPressed(['ec-key','ec-all'],'ec-key');drawEcon()};
@@ -4467,20 +4495,18 @@ async function checkVersion(manual=false){
       if(!$('v-nq').hidden && newNqVersion(rev)) await refreshNq();
       return;
     }
-    const fields=['econ_t','news_t'];
+    const fields=['econ_t','news_t','news_checked'];
     if(fields.some(k=>rev[k] && rev[k]>(D[k]||'')) || newNqVersion(rev)){
       const feed=await reportJSON('updates.json',AbortSignal.timeout(12000));
       if(feed.built!==D.built) return;
       acceptNq(feed.nq);
-      for(const name of ['econ','news']){
-        const key=name+'_t';
-        if(feed[key]>(D[key]||'') && feed[name]?.length){
-          D[name]=feed[name];
-          D[key]=feed[key];
-        }
+      acceptNews(feed);
+      if(feed.econ_t>(D.econ_t||'') && feed.econ?.length){
+        D.econ=feed.econ;
+        D.econ_t=feed.econ_t;
       }
       drawStamps();
-      for(const [id,keys,stamp] of [['h-econ',['nasdaq','forex'],D.econ_t],['h-news',['nasdaq'],D.news_t]]){
+      for(const [id,keys,stamp] of [['h-econ',['nasdaq','forex'],D.econ_t],['h-news',newsSources(),D.news_t]]){
         const credit=$(id).closest('.sechead').nextElementSibling;
         if(credit?.classList.contains('source-credit')) credit.outerHTML=sourceLine(keys,fetchedStamp(stamp));
       }
@@ -4535,6 +4561,10 @@ function stocksFailed(){ if(READY) return;
 const sourceLinks = {
   yahoo:['Yahoo Finance','https://finance.yahoo.com/'],
   nasdaq:['Nasdaq','https://www.nasdaq.com/'],
+  fed:['Federal Reserve','https://www.federalreserve.gov/feeds/feeds.htm'],
+  nvidia:['NVIDIA','https://nvidianews.nvidia.com/'],
+  amd:['AMD','https://ir.amd.com/news-events/press-releases'],
+  edgar:['SEC EDGAR','https://www.sec.gov/edgar/search/'],
   forex:['Forex Factory（事件口徑對照）','https://www.forexfactory.com/calendar'],
   cnn:['CNN Fear & Greed','https://www.cnn.com/markets/fear-and-greed'],
   sec:['SEC EDGAR（財報補充）','https://www.sec.gov/edgar/search/'],
@@ -4549,7 +4579,7 @@ const closeStamp = D.asof?'美東 '+D.asof+' 收市':'';
 const fetchedStamp = iso=>iso?'擷取 '+hkFmt(iso)+'（香港時間）':'';
 for(const [heading,keys,date] of [
   ['h-econ',['nasdaq','forex'],fetchedStamp(D.econ_t||D.news_t)],
-  ['h-news',['nasdaq'],fetchedStamp(D.news_t)],
+  ['h-news',newsSources(),fetchedStamp(D.news_t)],
   ['h-earn',['nasdaq','yahoo'],fetchedStamp(D.built)],
   ['h-fng',['cnn'],fetchedStamp(D.built)],
   ['h-idx',['yahoo'],closeStamp],['h-breadth',['yahoo'],closeStamp],

@@ -131,7 +131,13 @@ def run(data, today=None, now=None):
         f"盤前需知：最新報告 {pm or '未有'}，" + ("係應有嘅最新一份" if current else f"應該有 {want} 嘅報告"), "pm")
     for key, name in (("econ", "經濟數據"), ("news", "市場新聞")):
         if key in data:
-            add(0 if data.get(key) else 1, f"{name}：{len(data.get(key) or [])} 項", key, len(data.get(key) or []))
+            rows = data.get(key) or []
+            note = ""
+            if key == "news" and rows and data.get("news_checked"):
+                current = {r["cat"] for r in rows if not r.get("saved") and r.get("via") == "nasdaq"}
+                if len(current) < 3:
+                    note = " · 部分或全部 Nasdaq 頻道未更新"
+            add(int(not rows or bool(note)), f"{name}：{len(rows)} 項{note}", key, len(rows))
     if data.get("fng") is not None:
         add(0 if data["fng"].get("live") else 1, "恐懼與貪婪指數：" + ("今日數據" if data["fng"].get("live") else
                                                                 f"拎唔到最新，顯示 {data['fng'].get('ts')} 嘅數值"))

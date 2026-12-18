@@ -158,9 +158,15 @@ def test_corrupt_cache():
         republish.validate(d, d, NOW, True)
 
 
-def test_render_preserves_close_chart_and_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("empty_news", [True, False])
+def test_render_preserves_close_chart_and_history(tmp_path, monkeypatch, empty_news):
     data, pages = _checked_build()
     data["built"] = "2026-10-27T21:00Z"
+    item = dict(t="2026-10-27T19:00:00Z", cat="Markets", via="nasdaq", src="Nasdaq",
+                title="Market update", link="https://www.nasdaq.com/articles/example")
+    data.update(news=[] if empty_news else [item], news_t=data["built"])
+    calls = []
+    monkeypatch.setattr(republish, "headlines", lambda: calls.append(1) or [item])
     monkeypatch.setattr(site, "OUT", tmp_path)
     monkeypatch.setattr(republish, "OUT", tmp_path)
     monkeypatch.setattr(sys, "argv", ["republish"])
@@ -176,6 +182,9 @@ def test_render_preserves_close_chart_and_history(tmp_path, monkeypatch):
     original = [history.read_bytes(), chart.read_bytes()]
     republish.main(now=NOW)
     saved = json.loads((tmp_path / "data.json").read_text(encoding="utf-8"))
+    assert len(calls) == int(empty_news)
+    assert saved["news"][0]["title"] == item["title"]
+    assert (saved["news_t"] != data["built"]) == empty_news
     packet = json.loads((tmp_path / "stocks.js").read_text(encoding="utf-8").split("=", 1)[1].split(";if(")[0])
     for period in (50, 200):
         col = packet["k"].index(f"above{period}")
