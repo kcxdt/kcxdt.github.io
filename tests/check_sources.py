@@ -4,7 +4,6 @@ import time
 from urllib.parse import urlsplit
 import requests
 
-SEC = "https://www.sec.gov/files/"
 UA = "KCDT research https://github.com/kcxdt/kcxdt.github.io"
 
 
@@ -24,19 +23,24 @@ def check(label, url, inspect):
         return False
 
 
-def directory(response):
-    doc = response.json()
-    rows = doc["data"]
-    return [doc["fields"], len(rows), [r for r in rows if r[2] in {"NVDA", "SPY", "QQQ", "NVDL", "BRK-B"}]]
-
-
 if __name__ == "__main__":
-    check("exchange", SEC + "company_tickers_exchange.json", directory)
-    check("funds", SEC + "company_tickers_mf.json", lambda r: [r.json()["fields"], len(r.json()["data"]),r.json()["data"][0]])
-    check("submissions", "https://data.sec.gov/submissions/CIK0001045810.json", lambda r: r.json()["sicDescription"])
-    check("facts", "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json", lambda r: len(r.json()["facts"]["us-gaap"]))
-    check("SEC series", SEC + "investment/data/other/investment-company-series-class-information/investment-company-series-class-2026.csv",
-          lambda r: [len(r.content), r.content.splitlines()[0][:310], next((x[:184] for x in r.content.splitlines() if b"NVDL" in x), None)])
+    from datetime import datetime, timezone
+    from kcdt import edgar_directory as ed, sec
+    today = datetime.now(timezone.utc).date().isoformat()
+    directory_rows = ed.companies(ed.get(ed.FILES + "company_tickers_exchange.json").json())
+    assert len(directory_rows) > 3000 and directory_rows["NVDA"]["cik"] == 1045810
+    fund_rows = ed.funds(ed.get(ed.FILES + "company_tickers_mf.json").json(), ed.get(ed.SERIES).content)
+    assert len(fund_rows) > 500 and "NVDA" in fund_rows.get("NVDL", "")
+    profile = ed.filing_profile(ed.get(ed.EDGAR + "0001045810.json").json(), "NVDA", 1045810, today)
+    assert profile["sic"] == "3674" and profile["industry"]
+    facts = ed.get("https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json").json()
+    annual = sec.annual_revenue(facts, today)
+    assert annual and annual["end"] <= today
+    latest = max(x["end"] for x in facts["facts"]["us-gaap"]["EarningsPerShareDiluted"]["units"]["USD/shares"]
+                 if x["filed"] <= today and x["form"] == "10-Q")
+    quarter = sec.extract(facts, latest, today)
+    assert sec._complete(quarter)
+    print("Verified SEC", len(directory_rows), "symbols", len(fund_rows), "ETFs", latest, annual["end"])
     check("BLS", "https://www.bls.gov/schedule/news_release/bls.ics",
           lambda r: [r.text.count("BEGIN:VEVENT"), next(x for x in r.text.splitlines() if x.startswith("DTSTART"))])
     check("BLS API", "https://api.bls.gov/publicAPI/v2/timeseries/data/CUSR0000SA0",
