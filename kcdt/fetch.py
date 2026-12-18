@@ -245,11 +245,14 @@ def report_history(series):
 def keep_last_fields(old, rec):
     """Keep prior observations outside current inputs, with their original dates."""
     saved = dict(old.get("_lastGood", {}))
+    if rec.get("inst") is None and "_instTry" in old:
+        rec["_instTry"] = old["_instTry"]
     for key in ("mcap", "sq", "inst", "beta", "pe", "fpe", "reva"):
         if rec.get(key) is not None and rec[key] != []:
             saved.pop(key, None)
         elif old.get(key) is not None and old[key] != [] and old.get("_ts"):
-            saved[key] = dict(value=old[key], at=old["_ts"], quarter=old.get("qend"))
+            observed = old.get("_instAt", old["_ts"]) if key == "inst" else old["_ts"]
+            saved[key] = dict(value=old[key], at=observed, quarter=old.get("qend"))
     if saved:
         rec["_lastGood"] = saved
 
@@ -263,6 +266,7 @@ def _one(t):
     if q is not None and not q.empty:
         q = q[sorted(q.columns, reverse=True)]  # newest first
         rec["qend"] = pd.Timestamp(q.columns[0]).strftime("%Y-%m-%d")  # end of the latest reported fiscal quarter
+        rec["qends"] = [pd.Timestamp(end).date().isoformat() for end in q.columns[:8]]
         rec["revq"] = _row_values(q, ["Total Revenue", "Operating Revenue"])[:8]
         rec["epsq"] = _row_values(q, ["Diluted EPS", "Basic EPS"])[:8]
     a = tk.income_stmt
@@ -346,8 +350,50 @@ def retry_due(rec, report, now):
             and now - max(rec.get("_ts", 0), rec.get("_attempt", 0)) >= RETRY_AFTER)
 
 
+def recover_ownership(cache, symbols, first, hot, limit, *, seconds=35):
+    """Repair just the missing fraction of shares held by institutions. Leave statement timestamps alone."""
+    now = time.time()
+    deadline = time.monotonic() + seconds
+    eligible = [t for t in symbols if t in cache and cache[t].get("inst") is None
+                and not cache[t].get("_empty") and cache[t].get("_ts")
+                and now - cache[t].get("_instTry", 0) >= RETRY_AFTER]
+    # Try each missing symbol before repeatedly checking the same unavailable names.
+    eligible.sort(key=lambda t: (cache[t].get("_instTry", 0), t not in hot,
+                                 "inst" not in cache[t].get("_lastGood", {}), t not in first, t))
+    tried = recovered = failures = 0
+    for t in eligible[:limit]:
+        if time.monotonic() >= deadline or failures >= 5:
+            break
+        if tried:
+            time.sleep(0.25)
+        tried += 1
+        rec = cache[t]
+        rec["_instTry"] = now
+        try:
+            table = yf.Ticker(t).get_major_holders()
+            # The float-ownership fraction has a different denominator.
+            raw = table.at["institutionsPercentHeld", "Value"]
+            if isinstance(raw, bool) or not pd.api.types.is_number(raw):
+                raise ValueError("missing ownership")
+            value = float(raw)
+            if not math.isfinite(value) or not 0 <= value <= 1:
+                raise ValueError("invalid ownership")
+        except Exception as exc:
+            failures += 1
+            print(f"Ownership unavailable: {t} ({type(exc).__name__})")
+            continue
+        rec.update(inst=value, _instAt=now)
+        if rec.get("_lastGood"):
+            rec["_lastGood"].pop("inst", None)
+            if not rec["_lastGood"]:
+                rec.pop("_lastGood")
+        recovered += 1
+        failures = 0
+    print(f"Ownership: {recovered}/{tried} recovered, {len(eligible)-tried} deferred")
+
+
 def fundamentals(tickers, cache_file, max_age_days=7, max_calls=250, pause=0.6, reports=None, first=None, hot=None,
-                 slow_age_days=21, probe=None):
+                 slow_age_days=21, probe=None, ownership_symbols=(), ownership_limit=0):
     """Refresh stale entries for `tickers`: companies that just reported first, then stocks passing KC's technical
     conditions (`hot`) whose record is due, then the ones whose last fetch was still the quarter before (retried),
     then old schema, then oldest.
@@ -396,7 +442,7 @@ def fundamentals(tickers, cache_file, max_age_days=7, max_calls=250, pause=0.6, 
                 streak = []
             # A partial or older vendor response must not erase a newer quarterly series.
             if old.get("qend") and old["qend"] > (rec.get("qend") or ""):
-                for field in ("qend", "revq", "epsq"):
+                for field in ("qend", "qends", "revq", "epsq"):
                     if field in old:
                         rec[field] = old[field]
                     else:
@@ -436,6 +482,8 @@ def fundamentals(tickers, cache_file, max_age_days=7, max_calls=250, pause=0.6, 
             time.sleep(pause * 10)
         time.sleep(pause)
     print(f"fundamentals: {done} refreshed, {len(stale) - done} still stale, {len(cache)} cached")
+    if ownership_limit:
+        recover_ownership(cache, ownership_symbols, first or set(), hot or set(), ownership_limit)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cache))
     return cache
@@ -485,7 +533,8 @@ def _money(x):
 
 
 def _nasdaq_quarters(t):
-    r = requests.get(f"https://api.nasdaq.com/api/company/{t.replace('-', '.')}/revenue?limit=1", headers=NASDAQ_UA, timeout=30)
+    r = requests.get(f"https://api.nasdaq.com/api/company/{t.replace('-', '.')}/revenue?limit=1", headers=NASDAQ_UA, timeout=8)
+    r.raise_for_status()
     rows = ((r.json().get("data") or {}).get("revenueTable") or {}).get("rows") or []
     cols = ["value2", "value3", "value4"]  # fiscal years, newest first
     quarters, cur = [], None
@@ -517,7 +566,7 @@ def _nasdaq_quarters(t):
     return {"nrev": [x[0] for x in out], "neps": [x[1] for x in out], "nends": [x[2] for x in out]}
 
 
-def nasdaq_quarters(tickers, cache_file, max_age_days=7, max_calls=400, workers=4, reports=None, pending=()):
+def nasdaq_quarters(tickers, cache_file, max_age_days=7, max_calls=400, workers=4, reports=None, pending=(), periods=None):
     """reports: {ticker: last report time}; anything that reported after its cached copy is refreshed first."""
     path = pathlib.Path(cache_file)
     cache = json.loads(path.read_text()) if path.exists() else {}
@@ -525,10 +574,15 @@ def nasdaq_quarters(tickers, cache_file, max_age_days=7, max_calls=400, workers=
     reports = reports or {}
     just = {t for t in tickers if reports.get(t) and cache.get(t, {}).get("_ts", 0) < reports[t] + AFTER_REPORT <= now}
     pending = set(pending)
+    # A cached EPS series may lag the statement even when the statement itself is current.
+    for t, end in (periods or {}).items():
+        dates = cache.get(t, {}).get("nends") or []
+        if end and dates and dates[0] and dates[0][:7] != end[:7]:
+            pending.add(t)
     last_try = lambda t: max(cache.get(t, {}).get("_try", 0), cache.get(t, {}).get("_ts", 0))
-    stale = sorted((t for t in tickers if now - last_try(t) >= RETRY_AFTER and
+    stale = sorted((t for t in set(tickers) | pending if now - last_try(t) >= RETRY_AFTER and
                     (t in just or t in pending or "nends" not in cache.get(t, {}) or now - cache.get(t, {}).get("_ts", 0) > max_age_days * 86400)),
-                   key=lambda t: (t not in just and t not in pending, last_try(t)))[:max_calls]
+                   key=lambda t: (t not in just, t not in pending, last_try(t), t))[:max_calls]
 
     def one(t):
         try:
@@ -539,14 +593,26 @@ def nasdaq_quarters(tickers, cache_file, max_age_days=7, max_calls=400, workers=
             print("nasdaq quarters failed:", t, e)
             return t, None
 
+    refreshed = attempted = 0
+    batch_size = max(8, 2 * workers)
     with ThreadPoolExecutor(workers) as ex:
-        got = [(t, rec) for t, rec in ex.map(one, stale) if rec is not None]
-    for t in stale:
-        cache.setdefault(t, {})["_try"] = now
-    for t, rec in got:
-        if rec.get("nrev") or not cache.get(t, {}).get("nrev"):
-            cache[t] = rec
-    print(f"nasdaq quarters: {len(got)}/{len(stale)} refreshed, {len(cache)} cached")
+        for start in range(0, len(stale), batch_size):
+            batch = list(ex.map(one, stale[start:start + batch_size]))
+            attempted += len(batch)
+            for t, rec in batch:
+                old = cache.setdefault(t, {})
+                old["_try"] = now
+                if not rec or not rec.get("nrev"):
+                    continue
+                prev = (old.get("nends") or [None])[0]
+                end = (rec.get("nends") or [None])[0]
+                if prev and (not end or end < prev):
+                    continue
+                cache[t] = rec
+                refreshed += 1
+            if all(rec is None for _, rec in batch):
+                break
+    print(f"nasdaq quarters: {refreshed}/{attempted} refreshed, {len(stale)-attempted} deferred, {len(cache)} cached")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cache))
     return cache
@@ -572,7 +638,7 @@ def _earn_rows(day, tries=3, far=False):
     yet, so it isn't asked again (seven such days cost over two minutes of retries per build)."""
     for i in range(tries):
         try:
-            r = requests.get(f"https://api.nasdaq.com/api/calendar/earnings?date={day}", headers=NASDAQ_UA, timeout=30)
+            r = requests.get(f"https://api.nasdaq.com/api/calendar/earnings?date={day}", headers=NASDAQ_UA, timeout=8)
             r.raise_for_status()
             data = r.json().get("data")
             if data is None:
@@ -582,7 +648,8 @@ def _earn_rows(day, tries=3, far=False):
             return data.get("rows") or []
         except Exception as e:
             print(f"earnings calendar failed ({i + 1}/{tries}):", day, e)
-            time.sleep(3 * (i + 1))
+            if i + 1 < tries:
+                time.sleep(3 * (i + 1))
         finally:
             time.sleep(0.5)
     return None
@@ -612,10 +679,16 @@ def earnings_calendar(days=63, back=100, cache_file=None, today=None):
     span = [d for d in pd.date_range(start - pd.Timedelta(days=back), periods=back + days) if d.weekday() < 5]
     cached = lambda d: d < start and d.strftime("%Y-%m-%d") in seen and d.strftime("%Y-%m-%d") < recent
     # the days still to ask for, a few at a time (one by one took 5 minutes of a 15-minute build)
-    ask = [d for d in span if not cached(d)]
+    ask = sorted((d for d in span if not cached(d)), key=lambda d: abs(d - start))
     far = start + pd.Timedelta(days=42)
+    fetched = dict.fromkeys(ask)
     with ThreadPoolExecutor(4) as ex:
-        fetched = dict(zip(ask, ex.map(lambda d: _earn_rows(d.strftime("%Y-%m-%d"), far=d >= far), ask)))
+        for start_at in range(0, len(ask), 8):
+            batch = ask[start_at:start_at + 8]
+            fetched.update(zip(batch, ex.map(lambda d: _earn_rows(d.strftime("%Y-%m-%d"), far=d >= far), batch)))
+            if all(fetched[d] is None for d in batch):
+                print(f"earnings calendar: source unavailable, {len(ask)-start_at-len(batch)} dates deferred")
+                break
     for d in span:
         day = d.strftime("%Y-%m-%d")
         if cached(d):

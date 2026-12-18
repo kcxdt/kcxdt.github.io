@@ -31,6 +31,22 @@ def test_204_retry_and_exact_threshold(monkeypatch):
     assert waits == [30]
 
 
+def test_published_fundamentals_keep_verified_dates_and_exclude_stale_eps():
+    from kcdt import checks, sec
+    from kcdt.compute import fundamentals_row
+
+    row = fundamentals_row(dict(ind="Tech", inst=0.25, qend="2026-09-30",
+                                neps=[2, 1, 1, 1, 1], nends=["2026-06-30", None, None, None, "2025-06-30"]))
+    assert checks.eps_issue(row) == "mismatch"
+    metric = dict(end="2026-10-02", periods=["2026-10-02", None, None, None, "2025-10-03", None, None],
+                  values=[2, None, None, None, 1, None, None], url="test")
+    sec.apply(row, sec._verified_period(row, {"eps": metric, "revenue": metric}))
+    packet = json.loads(site.pack_stocks({"stocks": [row], "asof": "2026-12-17"}).split("=", 1)[1].split(";if(")[0])
+    saved = dict(zip(packet["k"], packet["r"][0]))
+    assert saved["inst"] == 25 and saved["qend"] == "2026-10-02"
+    assert saved["epsPeriods"] == ["2026-10-02", "2025-10-03"] and checks.eps_issue(saved) is None
+
+
 @pytest.mark.parametrize("bad", [None, {"data": None}, {"data": []}, {"data": {"symbol": None}},
                                  {"data": {"symbol": "BAD", "tradesTable": None}},
                                  {"data": {"symbol": "BAD", "tradesTable": {"rows": [None, {"date": []}]}}},

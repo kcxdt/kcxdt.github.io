@@ -9,7 +9,7 @@ import pandas as pd
 from datetime import datetime, timezone
 
 from .sec import supplement
-from .checks import coverage
+from .checks import coverage, eps_issue
 from .ipo import load_listings, searchable
 from .verified import instrument_type
 from .checks import run as run_checks
@@ -344,14 +344,17 @@ def main():
         # pool first), on a 21-day turn; a stock that left the pool keeps being refreshed (CRM, DELL sat at 28 Oct).
         want = sorted(set(want) | set(meta.index))
     del cached
-    fund = fundamentals(want, fpath, max_calls=budget["fund"], reports=reports, first=pool, hot=kc_technical(px, meta))
+    fund = fundamentals(want, fpath, max_calls=budget["fund"], reports=reports, first=pool, hot=kc_technical(px, meta),
+                        ownership_symbols=meta.index, ownership_limit=100 if mode == "warm" else 40)
     say("fundamentals")
     nq_rep = {t: r["erep"] for t, r in fund.items() if r.get("erep")}
     for t, ts in reports.items():
         nq_rep[t] = max(nq_rep.get(t, 0), ts)
     pending = {t for t in want if quarter_behind(fund.get(t, {}), nq_rep.get(t))
                and now - max(nq_rep.get(t) or 0, reports.get(t) or 0) <= 45 * 86400}
-    nq = nasdaq_quarters(want, ROOT / "cache" / "nasdaq_quarters.json", max_calls=budget["nq"], reports=nq_rep, pending=pending)
+    periods = {t: fund[t].get("qend") for t in meta.index if t in fund}
+    nq = nasdaq_quarters(want, ROOT / "cache" / "nasdaq_quarters.json", max_calls=budget["nq"],
+                         reports=nq_rep, pending=pending, periods=periods)
     fund = {t: {**rec, **{k: v for k, v in nq.get(t, {}).items() if not k.startswith("_")},
                 "_nq_ts": nq.get(t, {}).get("_ts")}
             for t, rec in fund.items()}
@@ -380,9 +383,15 @@ def main():
         return
     data = build(px, all_meta, fund, fear_greed(ROOT / "cache" / "fear_greed.json"), earn, done, prof, ydates)
     review_large_moves(data["stocks"], px["Close"], px["Close"]["^GSPC"].dropna().index)
+    def quarter_status():
+        rows = data["stocks"]
+        return dict(full=coverage(rows)[1], total=len(rows), mismatch=sum(eps_issue(s) == "mismatch" for s in rows),
+                    missing=sum(not s.get("eqv") for s in rows), noHolders=sum(s.get("inst") is None for s in rows))
+    say(f"Before SEC: {quarter_status()}")
     data["secStatus"] = supplement(data["stocks"], data["asof"], ROOT / "cache" / "sec_quarters.json", max_calls=100)
     data["fcov"] = list(coverage(data["stocks"]))
     say(f"SEC quarters: {data['secStatus']}")
+    say(f"After SEC: {quarter_status()}")
     try:
         listings, data["etfNames"] = load_listings(ROOT / "cache", pd.Timestamp.now(tz=NY).date())
         data["ipoStatus"] = listings[4]
