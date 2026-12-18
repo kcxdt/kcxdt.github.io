@@ -12,6 +12,7 @@ from .__main__ import OUT, now_utc, write_page
 from .checks import fund_stale, run as run_checks
 from .compute import enrich_earnings
 from .fetch import economic_calendar, headlines
+from .news import update_news
 
 
 def apply_live_results(data):
@@ -36,9 +37,7 @@ def main():
                              prev=data.get("econ"))
     if econ:  # keep the last good copy when Nasdaq fails
         data["econ"], data["econ_t"] = econ, now_utc()
-    news = headlines()
-    if news:
-        data["news"], data["news_t"] = news, now_utc()
+    news = update_news(data, headlines())
     try:
         from .premarket import live_results
         live = live_results(data, pd.Timestamp.now(tz="America/New_York"), data.get("earn_live"))
@@ -62,7 +61,7 @@ def main():
     except Exception as e:
         print("checks failed, keeping the close build's:", e)
     write_page(data)
-    print(f"refreshed: {len(econ)} econ rows, {len(news)} headlines (empty = kept the last good copy)")
+    print(f"refreshed: {len(econ)} econ rows, {len(news)} headlines including backups")
 
 
 if __name__ == "__main__":

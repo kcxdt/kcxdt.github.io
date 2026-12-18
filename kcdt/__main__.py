@@ -9,6 +9,7 @@ import pandas as pd
 from datetime import datetime, timezone
 
 from .sec import supplement
+from .news import update_news
 from .checks import coverage, eps_issue
 from .ipo import load_listings, searchable
 from .verified import instrument_type
@@ -94,7 +95,7 @@ def write_page(data):
     (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
-    version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "pm_t")}
+    version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "news_checked", "pm_t")}
     version["nq_t"] = (data.get("nq") or {}).get("at")
     version["nq_rev"] = (data.get("nq") or {}).get("revision", 0)
     feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news")}
@@ -416,7 +417,7 @@ def main():
             say(f"Last published IPO names unavailable: {fallback_error}")
     data["econ"], data["econ_t"] = economic_calendar(labels_file="cache/econ_labels.json",
                                                          days_file="cache/econ_days.json", published_url=SITE + "data.json"), now_utc()
-    data["news"], data["news_t"] = headlines(), now_utc()
+    update_news(data, headlines(), published_url=SITE + "updates.json")
     if len(data["stocks"]) < 1000:
         sys.exit(f"only {len(data['stocks'])} stocks computed, refusing to publish")
     data["built"] = now_utc()

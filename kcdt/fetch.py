@@ -906,37 +906,8 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
 
 
 def headlines(feeds=("Markets", "Earnings", "Technology"), n=60):
-    """Latest market news from Nasdaq's RSS feeds: [{t (UTC ISO), title, link, src}]."""
-    import xml.etree.ElementTree as ET
-    from datetime import timezone
-    from email.utils import parsedate_to_datetime
-    seen, out = set(), []
-    for cat in feeds:
-        try:
-            r = requests.get(f"https://www.nasdaq.com/feed/rssoutbound?category={cat}",
-                             headers={"User-Agent": NASDAQ_UA["User-Agent"]}, timeout=30)
-            items = ET.fromstring(r.content).iter("item")
-        except Exception as e:
-            print("headlines failed:", cat, e)
-            continue
-        for it in items:
-            title, link = (it.findtext("title") or "").strip(), (it.findtext("link") or "").strip()
-            if not title or link in seen or "transcript" in title.lower():  # call transcripts crowd out the news
-                continue
-            seen.add(link)
-            try:
-                when = parsedate_to_datetime(it.findtext("pubDate")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            except Exception:
-                when = None
-            src = it.findtext("{http://purl.org/dc/elements/1.1/}creator") or "Nasdaq"
-            out.append(dict(t=when, title=title, link=link, src=src.strip(), cat=cat))
-    out.sort(key=lambda x: x["t"] or "", reverse=True)
-    # the same story is often posted twice under two links a few minutes apart (13 Nov 2026: "Q3 Earnings Results
-    # Reconfirm Broad-Based Strength..." at 07:37 and 07:40): keep the newest copy of each title
-    titles = set()
-    out = [x for x in out if not (" ".join(x["title"].lower().split()) in titles or titles.add(" ".join(x["title"].lower().split())))]
-    print(f"headlines: {len(out)}")
-    return out[:n]
+    from .news import fetch_feeds
+    return fetch_feeds({"User-Agent": NASDAQ_UA["User-Agent"]}, feeds, n)
 
 
 # ---- CNN Fear & Greed (no official API; keep the last good copy if it fails) ----
