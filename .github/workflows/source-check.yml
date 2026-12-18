@@ -19,6 +19,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt pytest
+      - name: Check the build and client logic offline
+        run: |
+          python -m pytest -q tests
+          for test in tests/test*.mjs; do node "$test"; done
       - name: Check official sources without publishing or sharing caches
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
@@ -27,4 +31,4 @@ jobs:
         run: |
           pip install playwright
           python -m playwright install chromium --only-shell
-          python tests/check_widgets.py
+          python -m tests.check_widgets

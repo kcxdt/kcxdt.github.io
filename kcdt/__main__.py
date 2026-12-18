@@ -9,7 +9,7 @@ import pandas as pd
 from datetime import datetime, timezone
 
 from .sec import supplement
-from .news import update_news
+from .news import official_update as update_news
 from .checks import coverage, eps_issue
 from .ipo import load_listings, searchable
 from .verified import instrument_type
@@ -17,7 +17,7 @@ from .checks import run as run_checks
 from .compute import build, kc_technical, stock_pages, wants_fundamentals
 from .mkt import EARLY_CLOSES, HOLIDAYS, NY, close_minute, close_due, is_trading_day
 from .fetch import (earnings_calendar, earnings_dates, economic_calendar, fear_greed, fetch_prices, fundamentals,
-                    headlines, nasdaq_recent_gaps, nasdaq_quarters, profiles, review_large_moves, quarter_behind, reported_after_fetch, report_times, retry_due, universe)
+                    headlines, nasdaq_recent_gaps, profiles, review_large_moves, reported_after_fetch, report_times, retry_due, universe)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "site"
@@ -212,12 +212,12 @@ def write_stock_pages(pages):
         (folder / f"{t}.json").write_text(json.dumps(page, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
-# How many slow one-by-one Yahoo / Nasdaq calls a run may make. The close build ("close") only takes the
+# How many slow one-by-one Yahoo calls a run may make. The close build ("close") only takes the
 # companies that just reported plus a few others, so the new close is on the site within ~10 minutes; the midday
 # run ("warm", refresh.yml) works through the rest of the cache without publishing anything.
 BUDGET = {
-    "close": dict(fund=60, nq=120, prof=30, edates=80),
-    "warm": dict(fund=300, nq=400, prof=450, edates=400),
+    "close": dict(fund=60, prof=30, edates=80),
+    "warm": dict(fund=300, prof=450, edates=400),
 }
 
 
@@ -348,20 +348,11 @@ def main():
     fund = fundamentals(want, fpath, max_calls=budget["fund"], reports=reports, first=pool, hot=kc_technical(px, meta),
                         ownership_symbols=meta.index, ownership_limit=100 if mode == "warm" else 40)
     say("fundamentals")
-    nq_rep = {t: r["erep"] for t, r in fund.items() if r.get("erep")}
-    for t, ts in reports.items():
-        nq_rep[t] = max(nq_rep.get(t, 0), ts)
-    pending = {t for t in want if quarter_behind(fund.get(t, {}), nq_rep.get(t))
-               and now - max(nq_rep.get(t) or 0, reports.get(t) or 0) <= 45 * 86400}
-    periods = {t: fund[t].get("qend") for t in meta.index if t in fund}
-    nq = nasdaq_quarters(want, ROOT / "cache" / "nasdaq_quarters.json", max_calls=budget["nq"],
-                         reports=nq_rep, pending=pending, periods=periods)
-    fund = {t: {**rec, **{k: v for k, v in nq.get(t, {}).items() if not k.startswith("_")},
-                "_nq_ts": nq.get(t, {}).get("_ts")}
-            for t, rec in fund.items()}
+    # Quarterly GAAP data is verified against EDGAR after building the vendor
+    # rows. No additional per-stock Nasdaq revenue requests on either path.
     prof = profiles(list(meta.index), ROOT / "cache" / "profiles.json", have={t for t, r in fund.items() if r.get("ind")},
                     max_calls=budget["prof"])
-    say("nasdaq quarters, profiles")
+    say("profiles")
     # Yahoo's next date for everything without a set one yet (Nasdaq's dates without a time can be projections)
     soon = {t for t, e in earn.items() if e[1]} | {t for t, r in fund.items() if (r.get("edate") or 0) > time.time()}
     # Nasdaq-100 first, then Nasdaq dates without a time (they can be projections: BABA, DELL, ORCL), then by size
@@ -376,7 +367,7 @@ def main():
             with urlopen(SITE + "data.json", timeout=20) as response:
                 published = json.load(response)
             status = supplement(published["stocks"], published["asof"], ROOT / "cache" / "sec_quarters.json",
-                                max_calls=120, seconds=180)
+                                max_calls=200, seconds=180)
             say(f"Midday SEC review: {status}")
         except (OSError, ValueError, KeyError) as exc:
             print("SEC cache warm-up deferred:", exc)
@@ -389,7 +380,7 @@ def main():
         return dict(full=coverage(rows)[1], total=len(rows), mismatch=sum(eps_issue(s) == "mismatch" for s in rows),
                     missing=sum(not s.get("eqv") for s in rows), noHolders=sum(s.get("inst") is None for s in rows))
     say(f"Before SEC: {quarter_status()}")
-    data["secStatus"] = supplement(data["stocks"], data["asof"], ROOT / "cache" / "sec_quarters.json", max_calls=100)
+    data["secStatus"] = supplement(data["stocks"], data["asof"], ROOT / "cache" / "sec_quarters.json", max_calls=150)
     data["fcov"] = list(coverage(data["stocks"]))
     say(f"SEC quarters: {data['secStatus']}")
     say(f"After SEC: {quarter_status()}")
@@ -415,7 +406,9 @@ def main():
                                 (not row.get("expected") or row["expected"] >= data["asof"])}
         except (OSError, ValueError) as fallback_error:
             say(f"Last published IPO names unavailable: {fallback_error}")
-    data["econ"], data["econ_t"] = economic_calendar(labels_file="cache/econ_labels.json",
+    from .edgar_directory import add_directory
+    official_etfs = add_directory(data, ROOT / "cache", pd.Timestamp.now(tz=NY).date().isoformat())
+    data["econ"], data["econ_t"] = economic_calendar(agencies=True, labels_file="cache/econ_labels.json",
                                                          days_file="cache/econ_days.json", published_url=SITE + "data.json"), now_utc()
     update_news(data, headlines(), published_url=SITE + "updates.json")
     if len(data["stocks"]) < 1000:
@@ -423,8 +416,12 @@ def main():
     data["built"] = now_utc()
     # single-stock ETFs for the search box and the stock page's 相關 ETF (never stops the build)
     try:
-        from .etfs import etf_map
-        data["etfs"] = etf_map([s["s"] for s in data["stocks"]], ROOT / "cache" / "etfs.json")
+        from .etfs import etf_map, single_stock
+        pool = {s["s"] for s in data["stocks"]}
+        if official_etfs:
+            data["etfs"] = single_stock(list(data["etfNames"].items()), pool)
+        else:
+            data["etfs"] = etf_map(sorted(pool), ROOT / "cache" / "etfs.json")
     except Exception as e:  # noqa: BLE001
         print(f"ETF map skipped: {e}")
         data["etfs"] = {}

@@ -820,7 +820,7 @@ def _econ_day(ask, tries=2):
     return None
 
 
-def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, now=None, published_url=None):
+def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, now=None, published_url=None, agencies=False):
     """US releases for this week and next: [{d, u (UTC time), e (event), a (actual), c (consensus), p (previous)}].
 
     Nasdaq files each day's releases under the next day's date (the 2026-10-28 FOMC decision comes back for
@@ -839,10 +839,12 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             kept = json.loads(dpath.read_text())
         except Exception:
             kept = {}
+    keep_fields = ("d", "u", "e", "a", "c", "p", "checkedAt", "series", "official", "per", "ref", "schedule")
+    previous = list(prev or [])
     shown = {}  # the rows the site shows now
-    for r in prev or []:
-        if r.get("d") and not r.get("hol"):  # holiday rows are added again below, from the rules
-            shown.setdefault(r["d"], []).append({k: r.get(k) for k in ("d", "u", "e", "a", "c", "p", "checkedAt")})
+    for r in previous:
+        if r.get("d") and not r.get("hol") and not r.get("scheduleOnly"):  # holiday rows are added again below, from the rules
+            shown.setdefault(r["d"], []).append({k: r[k] for k in keep_fields if k in r})
     kept = {**kept, **shown}  # the site is never older than the file
     days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(monday, periods=10)]
     got = {}
@@ -860,8 +862,10 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             response = requests.get(published_url, timeout=15)
             response.raise_for_status()
             for row in response.json().get("econ", []):
-                if row.get("d") in missing and row.get("e") and not row.get("hol"):
-                    kept.setdefault(row["d"], []).append({k: row.get(k) for k in ("d","u","e","a","c","p","checkedAt")})
+                if row.get("d") in missing and row.get("scheduleOnly"):
+                    previous.append(row)
+                elif row.get("d") in missing and row.get("e") and not row.get("hol"):
+                    kept.setdefault(row["d"], []).append({k: row[k] for k in keep_fields if k in row})
         except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
             print("previous economic calendar unavailable:", exc)
     out = []
@@ -892,6 +896,10 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             memory = {}
     ff = forexfactory()
     label(out, ff, memory, bls_changes)
+    if agencies:
+        from .agency import enhance
+        stamp = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz="UTC"))
+        enhance(out, days, stamp.to_pydatetime(), previous)
     if path:
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(memory, ensure_ascii=False, indent=1, sort_keys=True))
@@ -906,8 +914,8 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
 
 
 def headlines(feeds=("Markets", "Earnings", "Technology"), n=60):
-    from .news import fetch_feeds
-    return fetch_feeds({"User-Agent": NASDAQ_UA["User-Agent"]}, feeds, n)
+    from .news import official_feeds
+    return official_feeds(feeds, n)
 
 
 # ---- CNN Fear & Greed (no official API; keep the last good copy if it fails) ----

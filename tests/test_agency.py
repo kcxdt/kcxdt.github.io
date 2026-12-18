@@ -66,3 +66,19 @@ def test_real_sources_only_no_nasdaq_or_personal_data(monkeypatch):
                  dict(old, via="fed", link="https://www.federalreserve.gov/new")]}
     result = news.official_update(d, [], NOW)
     assert len(result) == 1 and result[0]["via"] == "fed" and result[0]["saved"]
+    fresh = dict(old, title="new", via="fed", link="https://www.federalreserve.gov/fresh")
+    assert [item["title"] for item in news.official_update(d, [fresh], NOW)] == ["new"]
+
+
+def test_temporary_outage_does_not_mix_periods_or_drop_verified_rows(monkeypatch):
+    def offline(*a, **kw):
+        raise requests.Timeout()
+    monkeypatch.setattr(agency.requests, "get", offline)
+    monkeypatch.setattr(agency.requests, "post", offline)
+    row = dict(e="CPI", d="2026-12-15", u="2026-12-15T13:30Z", ref="2026 年 11 月", per="按月", a=None)
+    old = dict(row, a="0.3%", series="CUSR0000SA0", official="BLS", checkedAt="2026-12-15T14:30Z")
+    gdp = dict(e="GDP", schedule="BEA", d=row["d"], u=row["u"], scheduleOnly=True)
+    rows = [row, dict(row, per="按年")]
+    agency.enhance(rows, [row["d"]], NOW, [old, gdp])
+    assert rows[0] == old and rows[1]["a"] is None and "official" not in rows[1]
+    assert rows[2:] == [gdp]

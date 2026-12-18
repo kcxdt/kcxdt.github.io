@@ -134,9 +134,10 @@ def run(data, today=None, now=None):
             rows = data.get(key) or []
             note = ""
             if key == "news" and rows and data.get("news_checked"):
-                current = {r["cat"] for r in rows if not r.get("saved") and r.get("via") == "nasdaq"}
-                if len(current) < 3:
-                    note = " · 部分或全部 Nasdaq 頻道未更新"
+                if any(r.get("saved") for r in rows):
+                    note = " · 部分沿用上次資料"
+                elif not any(r.get("via") in {"fed", "bea", "nasdaq"} for r in rows):
+                    note = " · 暫時只有業績文件"
             add(int(not rows or bool(note)), f"{name}：{len(rows)} 項{note}", key, len(rows))
     if data.get("fng") is not None:
         add(0 if data["fng"].get("live") else 1, "恐懼與貪婪指數：" + ("今日數據" if data["fng"].get("live") else

@@ -119,7 +119,7 @@ def official_feeds(feeds=CATEGORIES, n=60, now=None):
         return _unique(item for job in jobs for item in job.result())[:n]
 
 
-def _filings(data, now):
+def _filings(data, now, *, tag_tech=False):
     # These are dated report links already verified by the quarterly pipeline, not timestamped RSS items.
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     for s in data.get("stocks", []):
@@ -134,8 +134,11 @@ def _filings(data, now):
         for metric in (quarter.get("metrics") or {}).values():
             link = metric.get("url")
             if _link(link, "edgar") and urlsplit(link).path.startswith("/Archives/edgar/data/"):
-                yield dict(t=day.isoformat(), cat="Earnings", src="SEC EDGAR", via="edgar", link=link,
+                item = dict(t=day.isoformat(), cat="Earnings", src="SEC EDGAR", via="edgar", link=link,
                            title=f"{s['s']} · 業績文件（季度截至 {end}）")
+                if tag_tech and s.get("sec") == "Technology":
+                    item["tech"] = True
+                yield item
                 break
 
 
@@ -158,15 +161,16 @@ def official_update(data, rows, now=None, published_url=None):
 def update_news(data, rows, now=None, published_url=None, *, official=False):
     now = now or datetime.now(timezone.utc)
     checked = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if official:
+        rows = [r for r in rows if r.get("via") in {"fed", "bea"}]
     primary = {r["cat"] for r in rows if r["via"] == "nasdaq"}
     missing = set(CATEGORIES) - primary
-    previous = _published(published_url) if missing and published_url else data
-    merged = [dict(r, at=checked) for r in rows if not official or r.get("via") in {"fed", "bea"}]
-    tech = {r["s"] for r in data.get("stocks", []) if r.get("sec") == "Technology"} if official else set()
+    fresh = {r["via"] for r in rows}
+    needs_previous = bool({"fed", "bea"} - fresh) if official else bool(missing)
+    previous = _published(published_url) if needs_previous and published_url else data
+    merged = [dict(r, at=checked) for r in rows]
     if "Earnings" in missing:
-        for filing in _filings(data, now):
-            if filing["title"].split(" ", 1)[0] in tech:
-                filing["tech"] = True
+        for filing in _filings(data, now, tag_tech=official):
             merged.append(dict(filing, at=data.get("built") or checked))
     old = previous.get("news")
     for item in old if isinstance(old, list) else []:
@@ -174,7 +178,7 @@ def update_news(data, rows, now=None, published_url=None, *, official=False):
             continue
         at = item.get("at") or previous.get("news_t")
         via = item.get("via", "nasdaq")
-        if official and via not in {"fed", "bea"}:
+        if official and (via not in {"fed", "bea"} or via in fresh):
             continue
         title = item.get("title")
         if (via == "edgar" or not isinstance(title, str) or not title.strip() or "transcript" in title.lower()

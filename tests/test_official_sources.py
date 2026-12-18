@@ -1,4 +1,3 @@
-from datetime import date
 import json
 
 from kcdt import edgar_directory as ed, sec

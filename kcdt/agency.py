@@ -117,7 +117,7 @@ def actual(request, series):
     return f"{pct or Decimal('0.0')}%"
 
 
-def enhance(rows, days, now):
+def enhance(rows, days, now, previous=()):
     checked = now.astimezone(timezone.utc).isoformat()
     try:
         response = requests.get(BEA, headers=AGENT, timeout=(3, 6))
@@ -125,11 +125,26 @@ def enhance(rows, days, now):
         merge_schedule(rows, bea_events(response.content.decode("utf-8-sig"), days), checked)
     except ERRORS as exc:
         print("BEA schedule deferred:", type(exc).__name__)
+        present = {(r["d"], r["e"]) for r in rows}
+        for old in previous:
+            key = old.get("d"), old.get("e")
+            if old.get("scheduleOnly") and old.get("schedule") == "BEA" and key[0] in days and key not in present:
+                rows.append(dict(old))
+                present.add(key)
     try:
         requests_by_row = [(row, series_request(row, now)) for row in rows]
         codes = sorted({req[0] for row, req in requests_by_row if req})
         if not codes:
             return
+        # One slow response must not erase a verified actual on the next refresh.
+        # Date, event, release time, reference month and adjustment must all match.
+        def identity(row):
+            return tuple(row.get(k) for k in ("d", "e", "u", "ref", "per"))
+        saved = {identity(r): r for r in previous if r.get("official") == "BLS" and r.get("a")}
+        for row, req in requests_by_row:
+            old = saved.get(identity(row))
+            if req and old and old.get("series") == req[0] and not row.get("a"):
+                row.update(a=old["a"], official="BLS", series=req[0], checkedAt=old.get("checkedAt"))
         response = requests.post(BLS, headers=AGENT, json={"seriesid": codes}, timeout=(3, 7))
         response.raise_for_status()
         series = observations(response.json())

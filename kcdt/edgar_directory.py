@@ -93,6 +93,8 @@ def refresh(folder, day, *, etfs=False):
     path = Path(folder) / ("edgar-funds.json" if etfs else "edgar-companies.json")
     old = load(path)
     previous = old.get("rows", {})
+    if not isinstance(previous, dict):
+        previous = {}
     if old.get("day") == day and previous:
         return previous
     try:
@@ -140,7 +142,7 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
     path = Path(folder) / "edgar-profiles.json"
     cache = load(path)
     by_symbol = {r["s"]: r for r in rows}
-    extra = {s for s, r in listings.items() if r.get("edgar")}
+    extra = (set(listings) & directory.keys()) - by_symbol.keys()
     recent = extra - set(cache.get("known", extra))
     candidates = {s for s, r in by_symbol.items() if not r.get("ind") or not r.get("sec")}
     queue = sorted((candidates | recent | set(cache.get("pending", []))) & directory.keys(),
@@ -170,6 +172,8 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
         if t in extra:
             if info.get("filed") and info["filed"] <= day:
                 listings[t].update(form=info["form"], filed=info["filed"])
+                if not listings[t].get("edgar"):
+                    listings[t]["issuerCik"] = info["cik"]
         else:
             row = by_symbol[t]
             if not row.get("ind") and info["industry"]:
@@ -179,3 +183,23 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
     if directory:
         cache.update(known=sorted(extra), pending=sorted(pending))
         save(path, cache)
+
+
+def add_directory(data, folder, day):
+    """Extend search without putting unpriced listings into the ranked universe."""
+    companies_by_symbol = refresh(folder, day)
+    fund_names = refresh(folder, day, etfs=True)
+    stocks = data["stocks"]
+    ranked = {r["s"] for r in stocks} | set(data.get("special", {}))
+    names = data.setdefault("etfNames", {})
+    listings = data.setdefault("listings", {})
+    names.update({t: n for t, n in fund_names.items() if t not in ranked and t not in listings})
+    new_records = search_records(companies_by_symbol, ranked | names.keys() | listings.keys())
+    listings.update(new_records)
+    try:
+        enrich(companies_by_symbol, stocks, listings, folder, day)
+    except ERRORS as exc:
+        print("SEC profiles deferred:", type(exc).__name__)
+    data["edgarDirectory"] = dict(search=len(new_records), funds=len(fund_names),
+                                  industries=sum(bool(r.get("sic")) for r in stocks))
+    return bool(fund_names)

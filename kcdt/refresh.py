@@ -12,7 +12,7 @@ from .__main__ import OUT, now_utc, write_page
 from .checks import fund_stale, run as run_checks
 from .compute import enrich_earnings
 from .fetch import economic_calendar, headlines
-from .news import update_news
+from .news import official_update as update_news
 
 
 def apply_live_results(data):
@@ -33,7 +33,7 @@ def apply_live_results(data):
 def main():
     path = OUT / "data.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    econ = economic_calendar(labels_file="cache/econ_labels.json", days_file="cache/econ_days.json",
+    econ = economic_calendar(agencies=True, labels_file="cache/econ_labels.json", days_file="cache/econ_days.json",
                              prev=data.get("econ"))
     if econ:  # keep the last good copy when Nasdaq fails
         data["econ"], data["econ_t"] = econ, now_utc()

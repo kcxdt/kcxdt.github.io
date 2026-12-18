@@ -74,7 +74,7 @@ news.acceptNews({...kept,news:[filing],news_checked:'2026-12-18T02:01:00Z'});
 news.show('Earnings');
 assert.match(views.news.innerHTML,/2026-12-15 美東業績日/);
 assert.deepEqual(news.newsSources(),['edgar']);
-assert.match(views.newsnote.textContent,/備用來源/);
+assert.match(views.newsnote.textContent,/暫時只有業績文件/);
 news.show('Technology');
 assert.match(views.newsnote.textContent,/未有近期資料/);
 news.acceptNews({news:['Markets','Technology','Earnings'].map(cat=>({...item,cat})),news_t:'2026-12-18T02:05:00Z',news_checked:'2026-12-18T02:05:00Z'});
