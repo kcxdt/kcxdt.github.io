@@ -35,10 +35,18 @@ if __name__ == "__main__":
     check("funds", SEC + "company_tickers_mf.json", lambda r: [r.json()["fields"], len(r.json()["data"]),r.json()["data"][0]])
     check("submissions", "https://data.sec.gov/submissions/CIK0001045810.json", lambda r: r.json()["sicDescription"])
     check("facts", "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json", lambda r: len(r.json()["facts"]["us-gaap"]))
+    check("SEC series", SEC + "investment/data/other/investment-company-series-class-information/investment-company-series-class-2026.csv",
+          lambda r: [len(r.content), r.content.splitlines()[0][:310], next((x[:184] for x in r.content.splitlines() if b"NVDL" in x), None)])
     check("BLS", "https://www.bls.gov/schedule/news_release/bls.ics",
           lambda r: [r.text.count("BEGIN:VEVENT"), next(x for x in r.text.splitlines() if x.startswith("DTSTART"))])
     check("BLS API", "https://api.bls.gov/publicAPI/v2/timeseries/data/CUSR0000SA0",
           lambda r: r.json()["Results"]["series"][0]["data"][0]["period"])
+    try:
+        r = requests.post("https://api.bls.gov/publicAPI/v2/timeseries/data/",
+                          json={"seriesid": ["CUSR0000SA0", "CUUR0000SA0", "CES0000000001", "LNS14000000"]}, timeout=12)
+        print("BLS batch", r.status_code, [(s["seriesID"], s["data"][0]["period"]) for s in r.json()["Results"]["series"]])
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+        print("BLS batch", type(exc).__name__)
     check("BEA", "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics", lambda r: r.text.count("BEGIN:VEVENT"))
     check("Fed", "https://www.federalreserve.gov/feeds/press_all.xml", lambda r: r.text.count("<item>"))
     check("ATLAS", "https://www.atlas-stocks.com/embed/earnings/week?market=US&lang=en&theme=dark&rows=6",
