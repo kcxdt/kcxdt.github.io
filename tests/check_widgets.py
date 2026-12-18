@@ -22,10 +22,15 @@ with sync_playwright() as playwright:
         box.locator("iframe").wait_for(state="visible")
     page.wait_for_timeout(9000)
     assert len(page.frames) == 4
+    lengths = []
     for frame in page.frames[1:]:
         print("Widget", frame.url.split("?")[0].split("#")[0][:100], "text length", len(frame.locator("body").inner_text() or ""))
-        assert len(frame.locator("body").inner_text().strip()) > 80
+        body = frame.locator("body").inner_text().strip()
+        lengths.append(len(body))
+        if len(body) < 80:
+            print("Widget status", body)
     assert not errors, errors
+    assert min(lengths) > 80, lengths
     for key in widgets:
         box = page.locator(f'[data-market-widget="{key}"]')
         assert box.locator("iframe").count() == 1

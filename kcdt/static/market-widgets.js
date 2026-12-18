@@ -23,15 +23,16 @@
       frame.src = 'https://www.atlas-stocks.com/embed/earnings/week?market=US&lang=en&theme=' + theme + '&rows=6';
     } else {
       const name = type === 'news' ? 'timeline' : 'events';
-      const config = {width:'100%', height:434, locale:'zh_TW', colorTheme:theme, isTransparent:true};
+      const locale = type === 'news' ? 'en' : 'zh_TW';
+      const config = {colorTheme:theme, isTransparent:true, width:'100%', height:'100%',
+        utm_source:location.hostname, utm_medium:'widget', utm_campaign:name};
       if (type === 'news') Object.assign(config,{feedMode:'market', market:'stock', displayMode:'regular'});
       else Object.assign(config,{importanceFilter:'0,1', countryFilter:'us'});
       // Only the provider's HTTPS origin runs scripts. A sandboxed srcdoc
       // inheriting this site's origin would expose local account storage.
       frame.sandbox.add('allow-same-origin');
-      config.height = '100%';
       frame.src = 'https://www.tradingview-widget.com/embed-widget/' + name +
-        '/?locale=zh_TW#' + encodeURIComponent(JSON.stringify(config));
+        '/?locale=' + locale + '#' + encodeURIComponent(JSON.stringify(config));
     }
     const link = document.createElement('a');
     link.href = url;
