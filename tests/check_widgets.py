@@ -1,5 +1,6 @@
 """Isolated, read-only smoke test. No production session, quotes or account data."""
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlsplit
 
 from kcdt import __main__ as site
@@ -70,14 +71,18 @@ with sync_playwright() as playwright:
         box = page.locator(f'[data-market-widget="{key}"]')
         box.locator("summary").click()
         box.locator("iframe").wait_for(state="visible")
-    for key in widgets:
-        frame = page.locator(f'[data-market-widget="{key}"] iframe').element_handle().content_frame()
-        frame.wait_for_function("document.body && document.body.innerText.trim().length > 80", timeout=22000)
     lengths = []
     for key in widgets:
         frame = page.locator(f'[data-market-widget="{key}"] iframe').element_handle().content_frame()
-        print("Widget", frame.url.split("?")[0].split("#")[0][:100], "text length", len(frame.locator("body").inner_text() or ""))
-        body = frame.locator("body").inner_text().strip()
+        # No injected eval inside provider frames. Wait for the visible text
+        # using the browser's locator, respecting the provider's own CSP.
+        deadline = monotonic() + 22
+        while True:
+            body = frame.locator("body").inner_text().strip()
+            if len(body) > 80 or monotonic() >= deadline:
+                break
+            page.wait_for_timeout(400)
+        print("Widget", frame.url.split("?")[0].split("#")[0][:100], "text length", len(body))
         lengths.append(len(body))
         if len(body) < 80:
             print("Widget status", body)

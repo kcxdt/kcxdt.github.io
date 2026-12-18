@@ -973,7 +973,7 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
     <section aria-labelledby="h-earn">
       <div class="sechead"><h2 id="h-earn">未來兩星期業績 <span class="muted small">美東日期＋盤前／盤後</span></h2>
         <div class="controls"><button class="tog" id="e-ndx" aria-pressed="true">Nasdaq-100</button><button class="tog" id="e-scr" aria-pressed="false">符合 KC 條件</button><button class="tog" id="e-all" aria-pressed="false">全部</button></div></div>
-      <details class="panel" data-market-widget="earnings"><summary>本週已確認業績 · ATLAS（美股）</summary><div data-frame></div></details>
+      <details class="panel" data-market-widget="earnings"><summary>本週業績日曆 · ATLAS（美股）</summary><div data-frame></div></details>
       <div id="earn-recent"></div>
       <div id="earnlist" style="display:grid;gap:14px"></div>
       <p class="note">日期係<b>美東日期</b>。盤前 = 美股開市前公佈（約香港時間當晚 9 點半前，冬令時間 10 點半前）；盤後 = 收市後公佈（約香港時間翌日凌晨 4 點後，冬令時間 5 點後）。已經公佈咗嘅唔會再列出。「已排期」係 Nasdaq 業績日曆或者 Yahoo Finance 標明公司已定嘅日子；Nasdaq 未寫盤前／盤後嘅，用 Yahoo Finance 公佈嘅時間補上。「預計」係 Yahoo Finance 嘅估計日子，公司有時會改期，以公司公佈為準。</p>
@@ -1251,7 +1251,7 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
 <div class="cmpbar" id="cmpbar" role="status" hidden><span id="cmpbar-t"></span><button class="tog" id="cmpbar-go" type="button" aria-pressed="true">查看比較</button><button class="tog" id="cmpbar-x" type="button">清除</button></div>
   <footer>
     <p>本網站內容只供數據參考及教育用途，並不構成任何投資建議、要約或招攬。過往表現不代表將來。指標門檻已用 2004 年至今嘅數據回測；分數係風險參考，唔係買賣訊號。</p>
-    <p>每個交易日美股收市後自動更新（約香港時間早上 6 點）；經濟數據同新聞喺美國交易日內再擷取幾次。數據來源：Yahoo Finance、Nasdaq、ForexFactory、CNN、Wikipedia。各項更新時間同覆蓋見<a href="#about">說明及數據狀態</a>。</p>
+    <p>每個交易日美股收市後自動更新（約香港時間早上 6 點）；經濟數據同新聞喺美國交易日內再擷取幾次。數據來源包括 SEC EDGAR、BLS、BEA、Federal Reserve、Yahoo Finance、Nasdaq、ForexFactory、CNN、Wikipedia。各項更新時間同覆蓋見<a href="#about">說明及數據狀態</a>。</p>
   </footer>
 </div>
 
@@ -3351,7 +3351,7 @@ DRAW.about = () => {
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
     ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
-    ['營收／EPS（基本面）',D.secStatus?'SEC EDGAR、Yahoo Finance':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
+    ['營收／EPS（基本面）',D.edgarDirectory?'SEC EDGAR、Yahoo Finance':D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
     ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">${D.asof} 之前嘅預計日，Nasdaq 日曆未見實際 EPS；${S.filter(pastDue).map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據','BLS、BEA、Nasdaq、ForexFactory（對照按月／按年）',hkFmt(D.econ_t||D.news_t),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc?spill(1,[late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞',newsSources().map(k=>newsProviders[k]).join('、'),hkFmt(D.news_t),`${(D.news||[]).length} 條`, newsState()?spill(D.news?.length?1:2,newsState()):spill(0,'正常')],
@@ -4393,7 +4393,7 @@ function showStock(t, from){
       return `${labels[key]} ${value} · ${lDay(item.at)}`;
     }).join('<br>'),'wide')]:[]),
     ...(s.epsDifference?[stat('EPS 來源差異',`已採用正式財報。原數列 ${s.epsDifference.map(v=>f(v)).join(' 對 ')}`)]:[]),
-    stat('財報來源',`EPS · ${s.epsSource||'待核實'}<br>營收增長 · ${s.revenueSource||(s.sq!=null?'Yahoo Finance':'待補')}<br>Yahoo ${s.fts||'—'} · Nasdaq ${s.nasdaqFetched||'—'}`,'wide'),
+    stat('財報來源',`EPS · ${s.epsSource||'待核實'}<br>營收增長 · ${s.revenueSource||(s.sq!=null?'Yahoo Finance':'待補')}<br>Yahoo ${s.fts||'—'}${s.nasdaqFetched?' · Nasdaq '+s.nasdaqFetched:''}${s.secAnnual?'<br>年度營收增長 · SEC（截至 '+esc(s.secAnnual)+'）':''}${s.sic?'<br>行業分類補充 · SEC SIC '+esc(s.sic):''}`,'wide'),
     ...(s.secReason&&!s.secQuarter?[stat('SEC 補數狀態',secReason(s))]:[]),
     stat('營收／EPS 數據', s.secQuarter?`${s.secQuarter.end} · ${secSummary(s)} ${Object.entries(s.secQuarter.metrics).map(([key,m])=>`<a href="${esc(m.url)}" target="_blank" rel="noopener">${key==='eps'?'EPS':'營收'}原文 ↗</a>`).join(' ')}`:`${s.qend?`截至 ${s.qend} 嗰季`:'—'}<br><span class="muted small">最後成功擷取 ${s.fts||'未有'}${fStale(s)?` · <span class="down">${s.erep} 出咗業績，等緊新一季（每 12 小時自動再試）</span>`:''}</span>`),
   ].join('');
