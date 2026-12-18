@@ -23,3 +23,7 @@ jobs:
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -m tests.check_sources
+      - name: Verify isolated mobile widgets
+        run: |
+          pip install playwright
+          python tests/check_widgets.py
