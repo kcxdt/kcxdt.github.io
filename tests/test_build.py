@@ -114,6 +114,7 @@ def _checked_build():
               {other: dict(ysec="Industrials", ind="Airlines")})
     assert d["asof"] == "2026-10-27"
     assert len(d["hist"]) == 60 and len(d["stocks"]) == 1105
+    assert all(len(s["ttFlags"]) == 5 and sum(s["ttFlags"]) == s["tt"] for s in d["stocks"])
     assert all(0 <= h["score"] <= 16 for h in d["hist"])
     assert d["breadth"]["ndx"]["n"] == 100 and d["nfund"] == len(want)
     assert d["breadth"]["usa"]["n"] == 1105 and d["breadth"]["all"]["n"] == 1000

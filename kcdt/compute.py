@@ -389,7 +389,7 @@ def build(px, meta, fund=None, fng=None, earn=None, done=None, prof=None, ydates
             x50=bool(m50 > m200), dh=_f((lc / hi252[t].iloc[-1] - 1) * 100, 1),
             av=int(avgv50[t]) if pd.notna(avgv50[t]) else None, vol=int(v[t].iloc[-1]) if pd.notna(v[t].iloc[-1]) else None,
             rvol=_f(rvol[t]), nh=bool(new_high[t]), nl=bool(new_low[t]),
-            tt=int(sum(bool(x) for x in tt)), rsr=int(rs_rank[t]) if pd.notna(rs_rank[t]) else None,
+            tt=int(sum(bool(x) for x in tt)), ttFlags=[bool(x) for x in tt], rsr=int(rs_rank[t]) if pd.notna(rs_rank[t]) else None,
             above50=bool(lc > m50), above200=bool(lc > m200),
             mvp=int(mvp[t]), mvpm=int(up[t]), mvpv=_f(growth[t], 0),
             volumePass=bool(mvp_v[t]), pricePass=bool(mvp_p[t]), mvpp=_f(ret[15][t], 1),

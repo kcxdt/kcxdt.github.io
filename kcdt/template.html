@@ -3121,10 +3121,11 @@ function pmLines(b){
   if(due.length) L.push(`<b>待公布</b>（香港時間）：${due.slice(0,3).map(e=>`<span class="nw" title="${hkFmt(e.u)}">${hkRel(e.u,b.t)}</span> ${econName(e)}`).join('；')}。`);
   else L.push('<b>待公布</b>：今日美股交易日冇重要經濟數據。');
   if((b.earn_done||[]).length) L.push(`<b>已出業績</b>：${b.earn_done.slice(0,3).map(e=>{const m=(b.movers||{})[e.s]; return `${e.s} EPS ${e.rep}（預期 ${e.est??'—'}）${m?`，${m.when==='pre'?'盤前':'盤後'} <span class="${cls(m.pct)}">${sgn(m.pct,1)}%</span>`:''}`}).join('；')}。`);
+  if(b.earn_pending?.some(d=>d===b.d||d===b.nd)) L.push('業績日曆未核實，後備排期可能有遺漏。');
   const nd=(b.earn_today||[]).filter(e=>e.ndx);
   if(nd.length) L.push(`<b>今日 Nasdaq-100 出業績</b>：${nd.slice(0,6).map(e=>`${e.s}${ETIME[e.tm]?`（${ETIME[e.tm]}）`:''}`).join('、')}${nd.length>6?` 等 ${nd.length} 隻`:''}。`);
   const nn=(b.earn_next||[]).filter(e=>e.ndx);
-  if(b.nd) L.push(`<b>${pmNextLbl(b)} Nasdaq-100 出業績</b>：${nn.length?nn.slice(0,6).map(e=>`${e.s}${ETIME[e.tm]?`（${ETIME[e.tm]}）`:''}`).join('、')+(nn.length>6?` 等 ${nn.length} 隻`:''):'冇'}。`);
+  if(b.nd) L.push(`<b>${pmNextLbl(b)} Nasdaq-100 出業績</b>：${nn.length?nn.slice(0,6).map(e=>`${e.s}${ETIME[e.tm]?`（${ETIME[e.tm]}）`:''}`).join('、')+(nn.length>6?` 等 ${nn.length} 隻`:''):b.earn_pending?.includes(b.nd)?'未核實':'冇'}。`);
   const w=[...WL.keys()], we=(b.earn_today||[]).filter(e=>WL.has(e.s)).map(e=>`${e.s} 今日${ETIME[e.tm]||''}出業績`)
       .concat((b.earn_next||[]).filter(e=>WL.has(e.s)).map(e=>`${e.s} ${pmNextLbl(b)}${ETIME[e.tm]||''}出業績`)),
     wm=w.map(t=>[t,(b.movers||{})[t]]).filter(([t,m])=>m&&Math.abs(m.pct)>=3).map(([t,m])=>`${t} ${m.when==='pre'?'盤前':'盤後'} ${sgn(m.pct,1)}%`);
@@ -3151,15 +3152,16 @@ function pmToday(b, rows, nm){
   const mv=r=>r&&r.mv?`<span class="${cls(r.mv.pct)}">${sgn(r.mv.pct,1)}%</span> <span class="muted small">${r.mv.when==='pre'?'盤前':'盤後'}</span>`:'<span class="muted">—</span>';
   const tr=e=>{const r=R[e.s], est=r&&r.est!=null?r.est:e.est;
     return `<tr><td>${nm(e.s)}</td><td class="small">${ETIME[e.tm]||'未公佈'}</td><td class="small" title="${esc(e.n||'')}">${esc(shortN(e.n))}</td><td class="r num">${est==null?'—':f(est)}</td>${res?`<td class="r num"><b>${r&&r.rep!=null?f(r.rep):'—'}</b></td><td class="r num ${cls(r&&r.sur)}">${r&&r.sur!=null?sgn(r.sur,1)+'%':'—'}</td><td class="r num">${mv(r)}</td>`:''}</tr>`};
-  const table=`<table class="cen"><thead><tr><th>代號</th><th>時間</th><th>公司</th><th class="r">EPS 預期</th>${res?'<th class="r">EPS 實際</th><th class="r">差距</th><th class="r">延長時段</th>':''}</tr></thead><tbody>${rows.sort((a,c)=>((ETORD[a.tm]??2)-(ETORD[c.tm]??2))).map(tr).join('')||`<tr><td colspan="${res?7:4}" class="muted">冇</td></tr>`}</tbody></table>`;
-  const wait=rows.filter(e=>past(e)&&!(R[e.s]&&R[e.s].rep!=null));
+  const table=`<table class="cen"><thead><tr><th>代號</th><th>時間</th><th>公司</th><th class="r">EPS 預期</th>${res?'<th class="r">EPS 實際</th><th class="r">差距</th><th class="r">延長時段</th>':''}</tr></thead><tbody>${rows.sort((a,c)=>((ETORD[a.tm]??2)-(ETORD[c.tm]??2))).map(tr).join('')||`<tr><td colspan="${res?7:4}" class="muted">${b.earn_pending?.includes(b.d)?'日曆未核實':'冇'}</td></tr>`}</tbody></table>`;
+  const wait=rows.filter(e=>(e.ndx||e.mcap>=10)&&past(e)&&!(R[e.s]&&R[e.s].rep!=null));
   const who=wait.length===rows.length?'上面全部':`${wait.slice(0,4).map(e=>e.s).join('、')}${wait.length>4?` 等 ${wait.length} 隻`:''}`;
   const notes=[];
   if(res) notes.push(`實際 EPS 同延長時段變動喺報告之後自動補上（最後檢查：${hkFmt(L.t)} 香港時間，Yahoo 數據）。只計 Nasdaq-100 同市值 100 億美元以上。`);
-  if(wait.length) notes.push(`${who}嘅公布時間已經過咗，但仲未有實際 EPS。收市後網站會喺美東約 17:00 同 19:00 自動再查（Yahoo 通常公布後一兩個鐘先有數）；最遲下一份盤前報告（美東 ${b.nd?b.nd.slice(5):'下個交易日'} 早上約 6 點）嘅「已出業績」會有。`);
+  if(wait.length) notes.push(`${who}嘅公布時間已經過咗，但仲未有實際 EPS。收市後網站會喺美東約 17:00 同 19:00 自動再查（Yahoo 通常公布後一兩個鐘先有數）。未核實前會保留空白。`);
   return table+(notes.length?`<p class="muted small" style="margin-top:8px">${notes.join('<br>')}</p>`:'');
 }
 function pmEarn(b){
+  const count=(day,n)=>b.earn_pending?.includes(day)?(n?n+' 隻 · 後備排期，待核實':'日曆未核實'):n+' 隻';
   const M=b.movers||{}, pick=e=>pmScope==='all'||(pmScope==='ndx'?e.ndx:WL.has(e.s));
   const mv=s=>{const m=M[s]; return m?`<span class="${cls(m.pct)}">${sgn(m.pct,1)}%</span> <span class="muted small">${m.when==='pre'?'盤前':'盤後'}</span>`:'<span class="muted">—</span>'};
   const done=(b.earn_done||[]).filter(pick), today=(b.earn_today||[]).filter(pick), next=(b.earn_next||[]).filter(pick);
@@ -3167,8 +3169,8 @@ function pmEarn(b){
   return `<div class="controls" id="pm-scope">${[['ndx','Nasdaq-100'],['wl','自選'],['all','全部（市值 100 億美元以上先有 EPS）']].map(([k,l])=>`<button class="tog" data-k="${k}" aria-pressed="${k===pmScope}">${l}</button>`).join('')}</div>
   <div class="cols2" style="align-items:start">
     <div class="panel tablewrap"><h3>已出業績 <span class="muted small">隔晚盤後同今早盤前</span></h3><table class="cen"><thead><tr><th>代號</th><th>時間</th><th class="r">EPS 實際</th><th class="r">預期</th><th class="r">差距</th><th class="r">延長時段</th></tr></thead><tbody>${done.map(e=>`<tr><td>${nm(e.s)}</td><td class="small">${e.d.slice(5)} ${ETIME[e.tm]||''}</td><td class="r num">${f(e.rep)}</td><td class="r num">${f(e.est)}</td><td class="r num ${cls(e.sur)}">${e.sur==null?'—':sgn(e.sur,1)+'%'}</td><td class="r num">${mv(e.s)}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">冇（或者數據源未更新）</td></tr>'}</tbody></table></div>
-    <div class="panel tablewrap"><h3>今日 · 美東 ${b.d.slice(5)}${wdZh(b.d)}出業績 <span class="muted small">${today.length} 隻</span></h3>${pmToday(b,today,nm)}</div>
-    ${b.earn_next?`<div class="panel tablewrap"><h3>${b.nd?pmNextLbl(b):'下個交易日'}出業績 <span class="muted small">${next.length} 隻</span></h3><table class="cen"><thead><tr><th>代號</th><th>時間</th><th>公司</th><th class="r">EPS 預期</th></tr></thead><tbody>${next.sort((a,b)=>((ETORD[a.tm]??2)-(ETORD[b.tm]??2))).map(e=>`<tr><td>${nm(e.s)}</td><td class="small">${ETIME[e.tm]||'未公佈'}</td><td class="small" title="${esc(e.n||'')}">${esc(shortN(e.n))}</td><td class="r num">${e.est==null?'—':f(e.est)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">冇</td></tr>'}</tbody></table></div>`:''}
+    <div class="panel tablewrap"><h3>今日 · 美東 ${b.d.slice(5)}${wdZh(b.d)}出業績 <span class="muted small">${count(b.d,today.length)}</span></h3>${pmToday(b,today,nm)}</div>
+    ${b.earn_next?`<div class="panel tablewrap"><h3>${b.nd?pmNextLbl(b):'下個交易日'}出業績 <span class="muted small">${count(b.nd,next.length)}</span></h3><table class="cen"><thead><tr><th>代號</th><th>時間</th><th>公司</th><th class="r">EPS 預期</th></tr></thead><tbody>${next.sort((a,b)=>((ETORD[a.tm]??2)-(ETORD[b.tm]??2))).map(e=>`<tr><td>${nm(e.s)}</td><td class="small">${ETIME[e.tm]||'未公佈'}</td><td class="small" title="${esc(e.n||'')}">${esc(shortN(e.n))}</td><td class="r num">${e.est==null?'—':f(e.est)}</td></tr>`).join('')||`<tr><td colspan="4" class="muted">${b.earn_pending?.includes(b.nd)?'日曆未核實':'冇'}</td></tr>`}</tbody></table></div>`:''}
   </div>`;
 }
 function pmMovers(b){
@@ -3225,6 +3227,17 @@ async function pmShow(d){
     return;
   }
   if(ticket!==reportRequest.pm) return;
+  // Older briefs did not distinguish a timeout from an empty calendar.
+  if(!b.earn_pending && !b.earn_today?.length && !b.earn_next?.length && !b.earn_done?.length){
+    b={...b,earn_pending:[d,b.nd]};
+    if(i>0){
+      try{
+        const prior=await reportJSON(`pm/${PM[i-1]}.json`);
+        if(prior.d===PM[i-1] && prior.nd===d && prior.earn_next?.length) b.earn_today=prior.earn_next;
+      }catch{} // The primary brief still works without the previous one.
+      if(ticket!==reportRequest.pm) return;
+    }
+  }
   const L=pmLines(b), got=[...(b.idx||[]),...(b.etf||[]),...(b.mkt||[]),...(b.world||[])].filter(x=>x&&x.v!=null).length;
   const draw=()=>{
     const want=pmWant(), cur=d>=want, latest=pmLatest();
@@ -4440,14 +4453,19 @@ function showStock(t, from){
   fetch(`s/${encodeURIComponent(t)}.json`).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(d=>{
     if(pageSym()!==t || ticket!==stockRequest) return;
     SD=d; window.SDX=d; intraPaint(t);
-    const n=d.cl.length, m200b=d.m200[n-22];
-    $('s-tt').innerHTML=[
+    const n=d.cl.length, m200b=d.m200[n-21];
+    const criteria=[
       [c>d.m50[n-1], `收市（${f(c)}）高過 50 日線（${f(d.m50[n-1])}）`],
       [d.m50[n-1]>d.m200[n-1], `50 日線高過 200 日線（${f(d.m200[n-1])}）`],
       [c>d.m200[n-1], '收市高過 200 日線'],
       [m200b!=null&&d.m200[n-1]>m200b, `200 日線比一個月前向上（${f(m200b)} → ${f(d.m200[n-1])}）`],
       [s.dh>=-25, `收市喺 52 週高位 25% 以內（${f(s.dh,1)}%）`],
-    ].map(([b,l])=>`<li>${ok(b)}<span>${l}</span></li>`).join('');
+    ];
+    // Totals use unrounded prices. Legacy snapshots only expose three exact flags.
+    const flags=s.ttFlags||[s.above50,s.x50,s.above200,criteria[3][0],criteria[4][0]];
+    const consistent=flags.length===5 && flags.filter(Boolean).length===s.tt;
+    $('s-tt').innerHTML=criteria.map(([,l],i)=>
+      `<li>${consistent||i<3?ok(flags[i]):'—'}<span>${l}</span></li>`).join('');
   }).catch(()=>{
     if(pageSym()===t && ticket===stockRequest){
       $('s-tt').innerHTML='<li id="s-tt-error"></li>';
