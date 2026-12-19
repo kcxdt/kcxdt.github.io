@@ -183,7 +183,12 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
             pending.discard(t)
         except ERRORS as exc:
             print("SEC issuer lookup deferred:", t, type(exc).__name__)
-            break
+            # A malformed or delisted issuer must not starve the rest. Stop
+            # network requests on a service-wide error, including rate limits.
+            if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 404:
+                continue
+            if isinstance(exc, (OSError, requests.RequestException)):
+                break
     for t in (by_symbol.keys() | extra) & directory.keys():
         info = cache.get(t, {})
         if info.get("cik") != directory[t]["cik"]:

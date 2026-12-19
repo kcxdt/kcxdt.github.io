@@ -1703,7 +1703,7 @@ function qMatches(raw){
   return {q,shown,related:related.filter(e=>!symbols.has(e.s)),choose:top && top.rank>=2 && /^[A-Z]{1,6}(?:-[A-Z])?$/.test(ticker)};
 }
 const qRow=(href,t,name,tag,tc)=>`<a class="qi" role="option" href="${href}"><b>${esc(t)}</b><span>${esc(name||'')}</span>${tag?`<i class="${tc||''}">${tag}</i>`:'<i style="border:0"></i>'}</a>`;
-const etfRow=e=>qRow('#e/'+encodeURIComponent(e.s), e.s, e.k==='X'?e.n:e.n.replace(/^(Tidal (ETF )?Trust II|ETF Opportunities Trust|Exchange Listed Funds Trust|Investment Managers Series Trust II|Inside Ownership 100 ETF|Corgi ETF Trust I)\s+/i,''), e.k==='X'?'ETF':etfTag([e.s,e.n,e.k,e.x]), e.k);
+const etfRow=e=>qRow('#e/'+encodeURIComponent(e.s), e.s, e.k==='X'?e.n:e.n.replace(/^(Tidal (ETF )?Trust II|ETF Opportunities Trust|Exchange Listed Funds Trust|Investment Managers Series Trust II|Inside Ownership 100 ETF|Corgi ETF Trust I)\s+/i,''), e.k==='X'?productLabel(e.n):etfTag([e.s,e.n,e.k,e.x]), e.k);
 let QSEL=null;
 function qDraw(){
   const box=$('qsug'), m=READY?qMatches($('q').value):null;
@@ -1713,7 +1713,7 @@ function qDraw(){
   for(const {row,etf,rank} of m.shown){
     if(group!==etf){
       group=etf;
-      h+='<div class="qh">'+(etf?'ETF':'股票及其他證券')+'</div>';
+      h+='<div class="qh">'+(etf?'ETF / ETN':'股票及其他證券')+'</div>';
     }
     const tag=rank===3?'名稱部分吻合':rank===2?'代號開頭吻合':row.expected?'待上市':'';
     h+=qRow('#'+(etf?'e/':'s/')+encodeURIComponent(row.s),row.s,row.n,
@@ -3336,7 +3336,7 @@ DRAW.about = () => {
   const n=S.length, stale=!$('stale').hidden && !$('stale').classList.contains('soft');
   const old=S.filter(fStale).length, wk=new Date(Date.parse(D.asof)-7*864e5).toISOString().slice(0,10), oldNew=S.filter(s=>fStale(s)&&s.erep>=wk).length;
   $('coverage-top').innerHTML=[stat('當日有收市價',`${n-S.filter(s=>s.fill).length} / ${n}`),stat('篩選欄位齊備',`${FCOV[1]} / ${n}`),stat('業績後待補',`${old} 隻`),stat('當中等逾 7 日',`${old-oldNew} 隻`)].join('');
-  const ed=S.filter(s=>eNext(s)), conf=ed.filter(s=>s.econf).length, past=S.filter(pendingDate).length;
+  const ed=S.filter(s=>eNext(s)), conf=ed.filter(s=>s.econf).length, waiting=S.filter(pendingDate), past=waiting.length;
   // 按月／按年 is confirmed from ForexFactory, which only lists the current week: next week's rows can't be confirmed
   // before Monday, so only this week's unconfirmed rows count as something to look at
   const wkEnd=(()=>{const n=nyNow(); n.setDate(n.getDate()+(6-n.getDay())); return ymd(n)})();
@@ -3356,7 +3356,7 @@ DRAW.about = () => {
   const rows=[
     ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
     ['營收／EPS（基本面）',D.edgarDirectory?'SEC EDGAR、Yahoo Finance':D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`目前 ${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
-    ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">已到預定時段，暫未確認公布 · ${S.filter(pendingDate).map(tk).join('、')}</div>`:spill(0,'正常')],
+    ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據',econSources().map(k=>sourceLinks[k][0]).join('、')||'待核實',econStamp(),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc||D.econ_retained?spill(1,[D.econ_retained&&`沿用 ${D.econ_retained} 項`,late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞',newsSources().map(k=>newsProviders[k]).join('、'),hkFmt(D.news_t),`${(D.news||[]).length} 條`, newsState()?spill(D.news?.length?1:2,newsState()):spill(0,'正常')],
     ['盤前需知','Yahoo Finance（延遲報價）、US Treasury、Nasdaq','<span id="ab-pm-t">讀取中…</span>','美股交易日紐約時間約 05:50 整理一次 · <span id="ab-pm">讀取中…</span>','<span id="ab-pm-st"></span>'],
@@ -3370,6 +3370,7 @@ DRAW.about = () => {
       const source=c.k==='econ'||c.k==='news'?c.k:null;
       if(!source)return c;
       const count=(D[source]||[]).length;
+      if(source==='econ'&&D.econ_retained)return {...c,n:count,lv:1,t:`經濟數據：${count} 項 · ${econStamp()}`};
       if(source==='news'&&newsState())return {...c,n:count,lv:1,t:`市場新聞：${count} 項 · ${newsState()} · 上次擷取 ${hkFmt(D.news_t)}`};
       return {...c,n:count,lv:count?0:1,t:`${source==='econ'?'經濟數據':'市場新聞'}：${count} 項 · ${hkFmt(D[source+'_t'])}${count?'':' · 等待更新'}`};
     });
@@ -4463,7 +4464,7 @@ function stockHx(s, from){ const box=$('s-hx'); box.hidden=!from; if(!from) retu
     $('s-hx-px').textContent=r?`${from} 當日收市 ${f(r[2])}（${sgn(r[3],2)}%）· 今日 ${f(s.c)}`:`${from} 快照只保存符合 KC 條件嘅股票，${s.s} 嗰日唔喺名單入面`; }).catch(()=>{});
 }
 // 相關 ETF: single-stock ETFs (D.etfs, matched from Nasdaq's ETF list by name every close) and the sector / Nasdaq-100 ETF
-function etfRows(L){ return L.map(e=>`<tr><td><a class="tk" href="#e/${encodeURIComponent(e.s)}">${e.s}</a></td><td><i class="${e.k}">${e.k==='X'?'ETF':etfTag([e.s,e.n,e.k,e.x])}</i></td><td class="small">${esc(e.n)}</td><td class="r num" data-live="${e.s}">—</td></tr>`).join('') }
+function etfRows(L){ return L.map(e=>`<tr><td><a class="tk" href="#e/${encodeURIComponent(e.s)}">${e.s}</a></td><td><i class="${e.k}">${e.k==='X'?productLabel(e.n):etfTag([e.s,e.n,e.k,e.x])}</i></td><td class="small">${esc(e.n)}</td><td class="r num" data-live="${e.s}">—</td></tr>`).join('') }
 function stockEtfs(s){ const r=relatedEtfs(s), L=[...r.one,...r.broad];
   $('s-etf').hidden=!L.length; if(!L.length) return;
   $('s-etf-n').textContent=r.one.length?`${r.one.length} 隻追蹤 ${s.s} 嘅 ETF，加板塊／指數 ETF`:'板塊／指數 ETF';
@@ -4581,7 +4582,7 @@ function stocksReady(){
   $('jf').elements.sym.addEventListener('focus',()=>{
     $('tickers').innerHTML = S.map(s=>`<option value="${esc(s.s)}">${esc(s.n||'')}</option>`).join('')
     + Object.entries(D.listings||{}).map(([t,r])=>`<option value="${esc(t)}">${esc(r.n)}</option>`).join('')
-    + Object.values(etfIndex()).map(e=>`<option value="${e.s}">${e.k==='X'?'ETF':etfTag([e.s,e.n,e.k,e.x])+' '+esc(etfOf(e))+' · ETF'}</option>`).join('');
+    + Object.values(etfIndex()).map(e=>`<option value="${e.s}">${e.k==='X'?productLabel(e.n):etfTag([e.s,e.n,e.k,e.x])+' '+esc(etfOf(e))+' · ETF'}</option>`).join('');
   },{once:true});
   if(!$('v-wait').hidden) route();
   wlStars(); if(drawn.market && brief.T) brief(brief.T);

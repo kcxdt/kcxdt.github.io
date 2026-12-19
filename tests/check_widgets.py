@@ -16,6 +16,9 @@ def check_site(browser):
                                                         "form": "S-1/A", "filed": data["asof"]}},
                 etfNames={"EXETF": "Example ETF"}, news=[dict(t="2026-10-27T20:00Z", cat="Markets",
                 via="bea", src="BEA", title="BEA test release", link="https://www.bea.gov/news/")])
+    data.update(econ=[dict(e="GDP", d=data["asof"], u=data["asof"]+"T12:30Z", retained=True)],
+                econ_retained=1, econ_checked="2026-10-27T21:30Z",
+                checks=[dict(k="econ", t="economic calendar", n=1, lv=1)])
     data["stocks"][0].update(ndx=True, edate="2026-10-15", erep="2026-07-15", edts=1)
     files = {"/": ("text/html; charset=utf-8", site.render(data)),
              "/stocks.js": ("application/javascript", site.pack_stocks(data)),
@@ -46,6 +49,8 @@ def check_site(browser):
                 assert "0 條" in preview.locator("#newsnote").inner_text()
             if name == "earnings":
                 assert "等待核實" in preview.locator("#earn-recent").inner_text()
+            if name == "about":
+                assert "沿用 1 項" in preview.locator("#dchecks").inner_text()
             if name == "ipo":
                 assert "S-1/A" in preview.locator("#ipo-source").text_content()
                 assert "KCTST" not in preview.locator("#ipo-body").text_content()

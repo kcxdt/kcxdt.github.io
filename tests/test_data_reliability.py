@@ -149,3 +149,13 @@ def test_calendar_picks_newer_published_actual_over_close_cache(tmp_path, monkey
     rows = fetch.economic_calendar(today=old["d"], now=NOW, days_file=path, agencies=True,
                                    published_url="https://preview.invalid/data.json")
     assert rows[0]["a"] == "-222B" and rows[0]["retained"]
+
+
+def test_invalid_issuer_does_not_block_valid_filing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from kcdt import edgar_directory as ed
+    monkeypatch.setattr(ed, "get", lambda url: SimpleNamespace(json=lambda: dict(
+        cik=2, tickers=["BBB"], filings=dict(recent=dict(form=["S-1"], filingDate=["2026-12-08"])))))
+    listings = {"AAA": dict(edgar=1), "BBB": dict(edgar=2)}
+    ed.enrich({"AAA": dict(cik=1), "BBB": dict(cik=2)}, [], listings, tmp_path, "2026-12-18")
+    assert "filed" not in listings["AAA"] and listings["BBB"]["filed"] == "2026-12-08"
