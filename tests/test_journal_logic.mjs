@@ -37,7 +37,7 @@ const env=new Function('assert',`
     JX={rows,map:jxAutoMap(rows[0]),r0:0,hrow:0,img:{}};
     return jxParse();
   }
-  return {migrationAllowed,jxMerge,calc,jLedger,jxRow,jxNum,jxDate,maxDD,closedOrder,jInstant,holdLabel,jToday,jProblem,backupTrades,
+  return {migrationAllowed,jxMerge,calc,jLedger,jxRow,jxNum,jxDate,maxDD,closedOrder,jInstant,holdLabel,meanHold,jToday,jProblem,backupTrades,
     roundTrip,inputs,derive(manual){jSessionManual=manual;jDeriveSession()},
     reload:jReload, records:()=>TR, switch(db){DB=db;authEpoch++},account};
 `)(assert);
@@ -85,6 +85,10 @@ assert.equal(trade({open:'2026-11-01',close:'2026-11-01',otime:'01:30',ctime:'03
 assert.ok(Number.isNaN(env.jInstant('2026-03-08','02:30','NY')));
 const brief=trade({open:'2026-12-13',otime:'23:50',ctime:'00:10'});
 assert.equal(env.holdLabel(brief.holdD*1440),'20 分鐘');
+const undated=trade({otime:'',ctime:''}), zeroMinutes=trade({ctime:'09:30'});
+assert.equal(env.meanHold([undated]),'—');
+assert.equal(env.meanHold([undated,brief]),'20 分鐘');
+assert.equal(env.meanHold([undated,brief,zeroMinutes]),'10 分鐘');
 env.derive(false);
 assert.equal(env.inputs.osess.value,'reg');
 env.inputs.otime.value='08:01';

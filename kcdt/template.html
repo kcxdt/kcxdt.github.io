@@ -1062,7 +1062,7 @@ button.tog[aria-pressed="true"],label.tog[aria-pressed="true"]{color:var(--accen
         <div class="jshots" id="j-drop"><span class="muted small">交易截圖（最多 2 張）</span><div id="j-shots"></div><button type="button" class="jdz" id="j-dz">拖相入嚟呢度<br><span class="small">或者 Ctrl+V／⌘V 貼上，或者撳一下揀檔案</span></button>
           <label class="tog" style="display:inline-block">加截圖<input type="file" id="j-file" accept="image/*" hidden></label></div>
         </details>
-        <div class="cfbar"><button class="tog" type="submit" aria-pressed="true" id="j-save">儲存交易</button><button class="tog" type="button" id="j-del" hidden>刪除呢單交易</button><span class="muted small" id="j-msg"></span></div>
+        <div class="cfbar"><button class="tog" type="submit" aria-pressed="true" id="j-save" disabled>儲存交易</button><button class="tog" type="button" id="j-del" hidden>刪除呢單交易</button><span class="muted small" id="j-msg"></span></div>
       </form>
       <datalist id="j-strats"></datalist>
       <datalist id="j-moods"></datalist>
@@ -2741,6 +2741,7 @@ async function initLogin(){
   A.onAuthStateChanged(auth, async user=>{
     const epoch=++authEpoch, switched=DB!==LocalDB;
     AUTH_WAIT=!!user;
+    if(DRAW.journal.done) jSaveState(true);
     if(switched || user){
       TR=[]; WL=new Map(); WLISTS=WL_DEF.map(l=>({...l})); PRE=[]; PB=null; JO_OK=false; JX=null;
       JO={strat:[...JO_DEF.strat],mood:[...JO_DEF.mood]};
@@ -3606,6 +3607,10 @@ const SESS = t => OSESS[sessKey(t)]||'未填時段';
 const jCalendar=timeZone=>new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'});
 const jDates={NY:jCalendar('America/New_York'),HK:jCalendar('Asia/Hong_Kong')};
 const jToday=(tz,now=new Date())=>(tz==='NY'?jDates.NY:jDates.HK).format(now);
+function meanHold(done){
+  const timed=done.filter(t=>Number.isFinite(t.holdMinutes));
+  return timed.length?holdLabel(timed.reduce((sum,t)=>sum+t.holdMinutes,0)/timed.length):'—';
+}
 function holdLabel(minutes){
   const m=Math.round(minutes);
   return m<60?m+' 分鐘':m<2880?Math.floor(m/60)+' 小時'+(m%60?' '+m%60+' 分':''):f(m/1440,1)+' 日';
@@ -3707,7 +3712,7 @@ function calc(t){
   const hold = days(t.open, t.close || jToday(t.tz));
   const timed=Number.isFinite(mins)&&mins>=0;
   return {...t, fut, mult, dir, qIn, qOut, openQ, pin, pout, cost, rev, pl, realized, plp:pl==null||!cost?null:pl/cost*100, isOpen, risk,
-    R: pl!=null&&risk>0&&!isOpen?pl/risk:null, hold, holdD:timed?mins/1440:hold, holdTxt:timed?holdLabel(mins):hold+' 日',
+    R: pl!=null&&risk>0&&!isOpen?pl/risk:null, hold, holdMinutes:timed?mins:null, holdD:timed?mins/1440:hold, holdTxt:timed?holdLabel(mins):hold+' 日',
     sess: SESS(t), tpp: t.tp&&pin?(t.tp/pin-1)*100:null, slp: t.sl&&pin?(t.sl/pin-1)*100:null};
 }
 const usd = (x,d=2) => x==null?'—':(x<0?'-':'')+'$'+f(Math.abs(x),d);
@@ -3805,7 +3810,7 @@ function jRender(){
     stat('平均蝕', `<span class="down">${usd(al)}</span>`), stat('盈虧比', aw!=null&&al?f(aw/-al,2):'—'),
     stat('平均 R', rs.length?`<span class="${cls(rs.reduce((s,t)=>s+t.R,0))}">${sgn(rs.reduce((s,t)=>s+t.R,0)/rs.length,2)}R</span> <span class="muted small">(${rs.length} 單)</span>`:'—'),
     stat('最大回撤', `<span class="down">${usd(-maxDD(closedOrder(done)))}</span>`),
-    stat('平均持倉', done.length?holdLabel(done.reduce((s,t)=>s+t.holdD,0)*1440/done.length):'—'), stat('未平倉', `${shown.filter(t=>t.isOpen).length} 單`),
+    stat('平均持倉', meanHold(done)), stat('未平倉', `${shown.filter(t=>t.isOpen).length} 單`),
     stat('每單期望值', done.length?usd(avg(done)):'—'),
     stat('Profit Factor',loss.length?f(win.reduce((a,t)=>a+t.pl,0)/-loss.reduce((a,t)=>a+t.pl,0),2):'—'),
     stat('交易計劃', `${shown.filter(t=>t.isPlan).length} 單`)].join('');
@@ -4003,13 +4008,23 @@ function jCount(){ const e=$('j-count'), n=TR.length; e.hidden=false; e.textCont
   e.style.borderColor=n>=J_MAX*0.9?'var(--hot)':''; e.title=n>=J_MAX*0.9?'就快到上限：記得下載完整備份，再刪走舊紀錄':'' }
 let J_ERR=false;
 async function jReload(){ const ctx=account('trades');
+  jSaveState(true);
   if(AUTH_WAIT){ TR=[]; $('j-where').textContent='讀取緊紀錄…'; $('j-where').classList.remove('warnb'); $('j-count').hidden=true; jRender(); $('j-empty').hidden=true; return }
   $('j-where').textContent = DB.where; $('j-where').classList.toggle('warnb', DB===LocalDB);
   try{ const rows=await ctx.all('trades'); if(!ctx.valid()) return; TR=rows; J_ERR=false }
   catch(e){ if(!ctx.valid()) return; console.warn('journal read failed', e); TR=[]; J_ERR=true }
+  jSaveState(false);
   loadErr('j-err', J_ERR, '交易紀錄讀取唔到（可能係網絡問題）。你嘅紀錄仲喺雲端，冇唔見；撳重試再讀一次。未讀到之前唔好匯入。', jReload);
   jCount(); jRender(); if(J_ERR){ $('j-empty').hidden=true; $('j-count').hidden=true }
   await joLoad() }
+let journalLoading=true, journalSaving=null;
+function jSaveState(loading=journalLoading){
+  journalLoading=loading;
+  const button=$('j-save');
+  const reason=AUTH_WAIT||loading?'讀取緊紀錄…':J_ERR?'紀錄未讀到，請先重試':journalSaving?.valid()?'儲存緊…':'';
+  button.disabled=!!reason;
+  button.title=reason;
+}
 // 策略類型／交易情緒 options (KC 11-18): the person's own list, kept in their account as watch row '_jo' {strat:[], mood:[]}
 // (rows starting with '_' are not stocks, and the full backup already carries the watch rows). Starts from the defaults;
 // a new value typed on a saved trade is added too. 「選項」 opens chips: tap = fill in, × = remove, plus a box to add one.
@@ -4310,7 +4325,9 @@ DRAW.journal = () => {
     $('j-dz').onclick=()=>$('j-file').click();
     $('j-file').onchange=async e=>{ const fl=e.target.files[0]; e.target.value=''; if(!fl) return;
       if(jShots.length>=2){jMsg('最多 2 張截圖');return} try{ const ctx=account(), shot=await shrink(fl); if(!ctx.valid()) return; jShots.push(shot); jShotsDraw() }catch(_){ jMsg('呢個檔案打唔開') } };
-    $('jf').onsubmit=async e=>{ e.preventDefault(); if(AUTH_WAIT) return; const ctx=account(); jFillsDerive(); const F=e.target.elements;
+    $('jf').onsubmit=async e=>{ e.preventDefault();
+      if(AUTH_WAIT || $('j-save').disabled){ jMsg($('j-save').title||'讀取緊紀錄…'); return }
+      const ctx=account(); jFillsDerive(); const F=e.target.elements;
       const fills=jFills.map(x=>({...x}));
       const t={ id: jEdit || Date.now().toString(36)+Math.random().toString(36).slice(2,6), sym:F.sym.value.trim().toUpperCase(),
         mkt:F.mkt.value, side:F.side.value, cm:F.mkt.value==='fut'?F.cm.value.trim():'', mult:F.mkt.value==='fut'?num(F.mult.value):null,
@@ -4326,13 +4343,20 @@ DRAW.journal = () => {
       if(F.plan.checked) t.plan=true;
       if(fills.length&&!t.close) t.sell=null; // the form previews the partial exit average
       const problem=jProblem(t); if(problem){ jMsg(problem); return }
-      if(t.plan){
-        if(!jEdit && TR.length>=J_MAX){ jMsg(`已經儲咗 ${J_MAX.toLocaleString('en-US')} 單（上限）。`); return }
-        try{ await ctx.put('trades', t) }catch(_){ jMsg('儲唔到，遲啲再試'); return }
-        await joAuto(t); if(!ctx.valid()) return; await jReload(); if(!ctx.valid()) return; jReset(); jMsg('已儲存交易計劃'); return }
       if(!jEdit && TR.length>=J_MAX){ jMsg(`已經儲咗 ${J_MAX.toLocaleString('en-US')} 單（上限）。請先「下載完整備份」，再刪走啲舊紀錄。`); return }
-      try{ await ctx.put('trades', t) }catch(_){ jMsg(DB===LocalDB?'儲唔到：瀏覽器空間滿咗，試下刪走啲截圖':'儲唔到：網絡或者截圖太大，遲啲再試'); return }
-      await joAuto(t); if(!ctx.valid()) return; await jReload(); if(!ctx.valid()) return; jReset(); jMsg('已儲存') };
+      journalSaving=ctx; jSaveState();
+      try{
+        try{ await ctx.put('trades', t) }catch(_){
+          if(ctx.valid()) jMsg(DB===LocalDB?'儲唔到：瀏覽器空間滿咗，試下刪走啲截圖':'儲唔到：網絡或者截圖太大，遲啲再試');
+          return;
+        }
+        await joAuto(t); if(!ctx.valid()) return;
+        await jReload(); if(!ctx.valid()) return;
+        jReset(); jMsg(t.plan?'已儲存交易計劃':'已儲存');
+      }finally{
+        if(journalSaving===ctx){ journalSaving=null; jSaveState() }
+      }
+    };
     $('j-del').onclick=async()=>{ if(!jEdit) return; try{ await account().del('trades', jEdit) }catch(_){ jMsg('刪唔到：網絡有問題，遲啲再試'); return }
       await jReload(); jReset(); jMsg('已刪除') };
     $('j-csv').onclick=()=>{ const r2=x=>x==null?null:Math.round(x*100)/100;
