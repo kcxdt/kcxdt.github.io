@@ -1429,9 +1429,9 @@ function livePaint(){
 // 15-minute-old 5-minute bars (&x=1); the session before is the site's own daily bar (the official high / low / close).
 function intraPaint(t){ const box=$('s-intra'); if(!box) return;
   const q=LQ[t]; if(!q||!LIVE_URL){ box.hidden=true; return }
-  const x=q.x, qd=lDay(q.at), hm=lHM(q.at), st=(l,v,sess,cls='')=>`<div${cls?` class="${cls}"`:''}><span>${l}</span><b>${v}</b><small class="muted">${sess}</small></div>`;
+  const x=q.x?{...q.x}:null, qd=lDay(q.at), hm=lHM(q.at), st=(l,v,sess,cls='')=>`<div${cls?` class="${cls}"`:''}><span>${l}</span><b>${v}</b><small class="muted">${sess}</small></div>`;
   // the regular session before the quote's day, from the stock page's daily bars
-  let pi=-1; const SD=typeof window.SDX!=='undefined'?window.SDX:null; if(SD&&SD.d) for(let i=SD.d.length-1;i>=0;i--) if(SD.d[i]<qd){pi=i;break}
+  let pi=-1; const SD=typeof window.SDX!=='undefined'?window.SDX:null; if(SD?.s===t&&SD.d) for(let i=SD.d.length-1;i>=0;i--) if(SD.d[i]<qd){pi=i;break}
   const previous=quoteBaseDay(qd,'reg'), pd=pi>=0&&SD.d[pi]===previous?previous:null;
   const pc=pd?SD.cl[pi]:q.prevDay===previous?q.prev:null;
   const gap=v=>pc&&v!=null?(v/pc-1)*100:null, L=[];
@@ -1439,7 +1439,7 @@ function intraPaint(t){ const box=$('s-intra'); if(!box) return;
   // Once the site has that day's official daily bar (after the close update), open / high / low / volume come from it:
   // Yahoo's 5-minute bars leave out the opening and closing auctions (CLMB 11-12: first bar 43.09 against the official
   // open 42.99, 167K shares against 194K). Before that the figures are marked as estimates from the 5-minute bars.
-  let di=-1; if(SD&&SD.d) di=SD.d.indexOf(qd);
+  let di=-1; if(SD?.s===t&&SD.d) di=SD.d.indexOf(qd);
   if(di>=0&&x&&!x.off&&SD.o&&SD.o[di]!=null&&q.sess==='post'){ x.o=SD.o[di]; x.hi=SD.h[di]; x.lo=SD.l[di]; x.volOff=SD.v[di]||null; x.off=true }
   if(x){
     L.push(st('盤前高／低', x.pre?`${f(x.pre[0])} ／ ${f(x.pre[1])}`:'—', `盤前 04:00–09:30${x.o==null&&x.pre?` · 至 ${hm}`:''}`));
@@ -1449,13 +1449,13 @@ function intraPaint(t){ const box=$('s-intra'); if(!box) return;
     if(x.vwap!=null){ const vp=q.sess==='reg'?(q.p/x.vwap-1)*100:null;
       L.push(st('VWAP（約）', `${f(x.vwap)}${vp==null?'':` <span class="muted small">現價${vp>=0?'高':'低'}過 ${f(Math.abs(vp),2)}%</span>`}`, `正常時段 5 分鐘線估算，未計開市／收市競價`)) }
     if(x.vol) L.push(st('相對成交量', x.rv!=null?`${f(x.rv,2)} 倍 <span class="muted small">${kvol(x.vol)}</span>`:kvol(x.vol), '5 分鐘線累計（未計競價，比官方全日數少）'+(x.rv!=null?`，對比前 ${x.rvn} 日同一時間`:'')));
-    if(x.volOff) L.push(st('全日成交量（官方）', kvol(x.volOff), `${qd.slice(5)} 日線，包括開市／收市競價`));
+    if(x.volOff) L.push(st(qd===D.asof&&BY[t]?.volumeProvisional?'全日成交量（初值）':'全日成交量（日線）', kvol(x.volOff), `${qd.slice(5)} 日線，包括開市／收市競價`));
   }
   if(pi>=0) L.push(st('前一交易日高／低', `${f(SD.h[pi])} ／ ${f(SD.l[pi])}`, `${pd} 正常時段 · 收市 ${f(SD.cl[pi])}`));
   box.hidden=!L.length; if(!L.length) return;
   $('s-intra-t').textContent=`${today?'今日':`最近交易日 ${qd.slice(5)}`} · 美東 ${hm} · 延遲最少 15 分鐘`;
   $('s-intra-s').innerHTML=L.join('');
-  $('s-intra-n').textContent=!x&&!LXS.has(t)?'':x?(x.off?'收市更新後，開市價同高低已改用官方日線數字，另外列出官方全日成交量；VWAP 同相對成交量仍然由 Yahoo 5 分鐘線估算（未計開市同收市競價，所以同圖表嘅 VWAP 會有少少出入）。':'未有官方日線之前，開市價同成交量由 Yahoo 5 分鐘線估算：未計開市／收市競價同部分碎股，開市價可能同官方差幾仙，成交量會少一兩成；收市更新後會自動改用官方數字。')+'只供參考，唔用嚟計任何訊號。'
+  $('s-intra-n').textContent=!x&&!LXS.has(t)?'':x?(x.off?'收市更新後，開市價同高低已改用官方日線數字，另外列出日線全日成交量；VWAP 同相對成交量仍然由 Yahoo 5 分鐘線估算（未計開市同收市競價，所以同圖表嘅 VWAP 會有少少出入）。':'未有官方日線之前，開市價同成交量由 Yahoo 5 分鐘線估算：未計開市／收市競價同部分碎股，開市價可能同官方差幾仙，成交量會少一兩成；收市更新後會自動改用官方數字。')+'只供參考，唔用嚟計任何訊號。'
     :'盤前高低、開市裂口、VWAP 同相對成交量要 Cloudflare 計時器（kcdt-timer）更新咗新版先會顯示。';
 }
 // Ask for whatever is on screen now: watchlist rows, open journal rows, the stock page. Groups of 25 (the Worker's limit).
@@ -3367,7 +3367,7 @@ DRAW.about = () => {
   const secProgress=sec?.remaining!=null ? `<div class="small">上次 SEC 核對 ${sec.pending} 隻待補 → 已齊 ${sec.complete} 隻 → 當時餘 ${sec.remaining} 隻（其中 ${sec.partial} 隻部分齊）<br>該輪 SEC 公司財報查詢：${sec.checked} 次</div>` : '';
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
-    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
+    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 下載範圍成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
     ['營收／EPS（基本面）',D.edgarDirectory?'SEC EDGAR、Yahoo Finance':D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`目前 ${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
     ['業績日','SEC EDGAR、Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據',econSources().map(k=>sourceLinks[k][0]).join('、')||'待核實',econStamp(),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc||D.econ_retained?spill(1,[D.econ_retained&&`沿用 ${D.econ_retained} 項`,late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
@@ -4366,6 +4366,30 @@ DRAW.journal = () => {
 
 // ---------- 個股 ----------
 let SD=null, stockRequest=0;
+function compatibleBars(d,s){
+  if(!d || d.s!==s.s || (D.stockBuilt && d.built!==D.stockBuilt) ||
+     (d.built && d.built!==D.built) || !Array.isArray(d.d) || d.d.at(-1)!==D.asof) return false;
+  if(!['cl','v','o','h','l','m50','m200'].every(k=>Array.isArray(d[k])&&d[k].length===d.d.length)) return false;
+  // Pre-upgrade saved pages do not have a build stamp. Compare the last bar too.
+  return s.fill ? d.cl.at(-1)==null : d.cl.at(-1)===s.c && (d.v.at(-1)??null)===(s.vol??null);
+}
+async function dailyBars(s,ticket){
+  const path='s/'+encodeURIComponent(s.s)+'.json?v='+encodeURIComponent(D.built||D.asof);
+  for(let attempt=0;attempt<2;attempt++){
+    if(ticket!==stockRequest || pageSym()!==s.s) return;
+    const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),10000);
+    try{
+      const response=await fetch(path+(attempt?'&retry='+Date.now():''),{
+        cache:attempt?'no-store':'default',signal:ctrl.signal
+      });
+      if(response.ok){
+        const d=await response.json();
+        if(compatibleBars(d,s)) return d;
+      }
+    }catch{}finally{clearTimeout(timer)}
+  }
+  throw new Error('Stock bars unavailable or out of sync');
+}
 // One-line explanations shown right beside the numbers (KC 11-11): what high means, what RS compares against
 const EXP_RISK='0–100：分數越高，代表趨勢風險越高（唔係跌市機率）。';
 const EXP_RS=()=>`RS 1–99：同股票池 ${nfmt(D.nuniv||S.length)} 隻比較最近 1、3、6、12 個月回報（3 個月佔 40%）嘅排名；90 即強過約 90% 股票。`;
@@ -4450,8 +4474,8 @@ function showStock(t, from){
   SD=null; window.SDX=null;
   tvPaint();
   const ticket=++stockRequest;
-  fetch(`s/${encodeURIComponent(t)}.json`).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(d=>{
-    if(pageSym()!==t || ticket!==stockRequest) return;
+  dailyBars(s,ticket).then(d=>{
+    if(!d || pageSym()!==t || ticket!==stockRequest) return;
     SD=d; window.SDX=d; intraPaint(t);
     const n=d.cl.length, m200b=d.m200[n-21];
     const criteria=[
@@ -4584,7 +4608,7 @@ setInterval(()=>{if(!$('v-nq').hidden)checkVersion()},60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion() });
 
 // ---------- stock rows arrive (stocks.js sets window.KCDT_STOCKS = {asof, k: [keys], r: [[values]]}) ----------
-let stockAttempts=0, stockRetry=null;
+let stockAttempts=0, stockRetry=null, stockFirstTimer=null;
 function stocksReady(){
   const P=window.KCDT_STOCKS; if(READY || !P) return;
   const i=Array.isArray(P.k)?P.k.indexOf('s'):-1;
@@ -4594,7 +4618,7 @@ function stocksReady(){
     window.KCDT_STOCKS=null;
     stocksFailed(); return;
   }
-  clearTimeout(stockRetry); stockRetry=null;
+  clearTimeout(stockFirstTimer); clearTimeout(stockRetry); stockRetry=null;
   Object.assign(D,P.directory); ETFBY=null; searchCatalog=null;
   for(const row of P.r){ const s={}; for(let i=0;i<row.length;i++) if(row[i]!==null) s[P.k[i]]=row[i]; S.push(s); BY[s.s]=s }
   READY=true; window.KCDT_STOCKS=null; $('q').disabled=false;
@@ -4613,6 +4637,7 @@ function stocksReady(){
   if(drawn.overview) DRAW.overview();  // 較昨日有咩變化 adds the KC-condition and watchlist lines
 }
 function stocksFailed(){
+  clearTimeout(stockFirstTimer);
   if(READY || stockRetry!==null) return;
   // Retry only the versioned stock bundle. Never reload over unsaved edits.
   if(stockAttempts<2){
@@ -4827,5 +4852,6 @@ window.addEventListener('hashchange', route);
 route();
 wlReload();
 if(window.KCDT_STOCKS) stocksReady(); else if(window.KCDT_STOCKS_ERR) stocksFailed();
+else stockFirstTimer=setTimeout(stocksFailed,12000);
 initLogin().catch(e=>{ console.warn('login unavailable', e); authGiveUp() });
 </script>

@@ -1021,13 +1021,21 @@ def verify_volume(px, meta, *, quotes=None, seconds=16):
     pool = sorted(pool, key=lambda t: (not bool(meta.at[t, "ndx"]), -float(previous[t])))
     checked, revised = set(), set()
     deadline = time.monotonic() + seconds
-    for i in range(0, len(pool), 400):
-        if time.monotonic() >= deadline:
+    # Finish other batches after a single timeout. Give omitted symbols one
+    # smaller retry within the same budget, never retry conflicting quotes.
+    from collections import deque
+    batches = deque((pool[i:i+400], False) for i in range(0, len(pool), 400))
+    failures = 0
+    while batches:
+        batch, retry = batches.popleft()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or failures >= 2:
             break
-        batch = pool[i:i+400]
-        got = quotes(batch) if quotes else _quotes(batch, timeout=5)
-        if not got:
-            break
+        got = quotes(batch) if quotes else _quotes(batch, timeout=min(5, remaining))
+        failures = 0 if got else failures + 1
+        if not retry:
+            missing = [t for t in batch if t not in got]
+            batches.extend((missing[i:i+150], True) for i in range(0, len(missing), 150))
         for t in batch:
             q = got.get(t) or {}
             try:

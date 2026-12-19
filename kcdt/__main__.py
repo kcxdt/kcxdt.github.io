@@ -207,11 +207,11 @@ def keep_history(data, folder):
     return None, None
 
 
-def write_stock_pages(pages):
+def write_stock_pages(pages, built=None):
     folder = OUT / "s"
     folder.mkdir(parents=True, exist_ok=True)
     for t, page in pages.items():
-        (folder / f"{t}.json").write_text(json.dumps(page, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        (folder / f"{t}.json").write_text(json.dumps(dict(page, built=built), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 # How many slow one-by-one Yahoo calls a run may make. The close build ("close") only takes the
@@ -458,6 +458,7 @@ def main():
     if len(data["stocks"]) < 1000:
         sys.exit(f"only {len(data['stocks'])} stocks computed, refusing to publish")
     data["built"] = now_utc()
+    data["stockBuilt"] = data["built"]
     # single-stock ETFs for the search box and the stock page's 相關 ETF (never stops the build)
     try:
         from .etfs import etf_map, single_stock
@@ -479,7 +480,7 @@ def main():
     for c in data["checks"]:
         print("check:", "ok" if c["lv"] == 0 else "LOOK" if c["lv"] == 1 else "PROBLEM", c["t"])
     write_page(data)
-    write_stock_pages(stock_pages(px, data["stocks"]))
+    write_stock_pages(stock_pages(px, data["stocks"]), data["built"])
     if out:
         open(out, "a").write("run=true\n")
     say("site written")
