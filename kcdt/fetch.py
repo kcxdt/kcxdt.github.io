@@ -1016,8 +1016,9 @@ def verify_volume(px, meta, *, quotes=None, seconds=16):
     session = px["Close"]["^GSPC"].dropna().index[-1]
     day = session.date().isoformat()
     close, volume = px["Close"].loc[session], px["Volume"].loc[session]
-    pool = meta.index.intersection(close.dropna().index)
-    pool = sorted(pool, key=lambda t: (not bool(meta.at[t, "ndx"]), -float(volume.get(t) or 0)))
+    pool = meta.index.intersection(close.dropna().index).intersection(volume.index)
+    previous = volume.reindex(pool).fillna(0)
+    pool = sorted(pool, key=lambda t: (not bool(meta.at[t, "ndx"]), -float(previous[t])))
     checked, revised = set(), set()
     deadline = time.monotonic() + seconds
     for i in range(0, len(pool), 400):

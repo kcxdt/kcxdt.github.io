@@ -53,6 +53,22 @@ if __name__ == "__main__":
         data = index.content.decode("latin1")
         print("Index validation", [s[:160] for s in data.splitlines() if "|" in s][:2])
         assert ed.offering_index(data, "2026-12-17")
+    # Exercise real missing pairs without reading or writing production caches.
+    from kcdt.checks import eps_issue, coverage
+    published = requests.get("https://kcxdt.github.io/data.json", timeout=(4, 20))
+    published.raise_for_status()
+    snapshot = published.json()
+    missing = [r for r in snapshot["stocks"] if r.get("qend") and not r.get("eqv") and not r.get("fst")]
+    sample = [r for r in missing if r.get("ndx")][:12] + [r for r in missing if not r.get("ndx")][:18]
+    before = coverage(sample)[1]
+    if sample:
+        status = sec.supplement(sample, snapshot["asof"], folder/"sample.json", max_calls=len(sample), seconds=50)
+        recovered = [r for r in sample if r.get("eqv")]
+        assert status["checked"] and all(not eps_issue(r) and r.get("epsPeriods") and
+                                         r["epsPeriods"][0] <= snapshot["asof"] for r in recovered)
+        print("Verified missing EPS sample", len(sample), "queried", status["checked"],
+              "recovered", len(recovered), "screen coverage", before, coverage(sample)[1],
+              "symbols", [r["s"] for r in recovered])
     quotes = fetch._quotes(["NVDA", "AAPL"], timeout=7)
     if quotes.get("NVDA", {}).get("regularMarketTime"):
         q = quotes["NVDA"]

@@ -402,7 +402,7 @@ def main():
     review_large_moves(data["stocks"], px["Close"], px["Close"]["^GSPC"].dropna().index)
     from .edgar_directory import confirm_reports
     try:
-        confirm_reports(data["stocks"], ROOT / "cache", data["asof"])
+        confirm_reports(data["stocks"], ROOT / "cache", data["asof"], directory_day=today.isoformat())
     except Exception as exc:
         say(f"SEC results deferred: {type(exc).__name__}")
     def quarter_status():
@@ -444,7 +444,10 @@ def main():
         say(f"SEC recent registrations and prospectuses: {len(data['ipoFilings'])}")
     except Exception as exc:
         say(f"SEC offering index deferred: {type(exc).__name__}")
-    close_reasons(data["stocks"], px, data["asof"])
+    try:
+        close_reasons(data["stocks"], px, data["asof"])
+    except Exception as exc:
+        say(f"Price issue classification deferred: {type(exc).__name__}")
     for ticker in data["etfNames"].keys() & data.get("listings", {}).keys():
         data["listings"].pop(ticker)
     from .agency import save_calendar

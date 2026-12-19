@@ -258,7 +258,7 @@ def set_report(row, day):
         row["fst"] = True
 
 
-def confirm_reports(rows, folder, asof, *, limit=12, seconds=12):
+def confirm_reports(rows, folder, asof, *, directory_day=None, limit=12, seconds=12):
     cutoff = (date.fromisoformat(asof) - timedelta(days=7)).isoformat()
     from .sec import ISSUER_QUARTERS
     known = {s: (d, record[-1]) for (s, d), record in ISSUER_QUARTERS.items() if cutoff <= d <= asof}
@@ -273,7 +273,7 @@ def confirm_reports(rows, folder, asof, *, limit=12, seconds=12):
            if d and cutoff <= d <= asof and (r.get("erep") or "") < d]
     if not due or not os.getenv("SEC_USER_AGENT"):
         return
-    directory = refresh(folder, asof)
+    directory = refresh(folder, directory_day or asof)
     path = Path(folder) / "results-8k.json"
     saved = {k: v for k, v in load(path).items() if k[:10] >= cutoff}
     deadline = time.monotonic() + seconds
