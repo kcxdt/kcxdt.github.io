@@ -133,11 +133,13 @@ def run(data, today=None, now=None):
         if key in data:
             rows = data.get(key) or []
             note = ""
+            if key == "econ" and data.get("econ_retained"):
+                note = f" · 沿用 {data['econ_retained']} 項"
             if key == "news" and rows and data.get("news_checked"):
                 if any(r.get("saved") for r in rows):
                     note = " · 部分沿用上次資料"
                 elif not any(r.get("via") in {"fed", "bea", "nasdaq"} for r in rows):
-                    note = " · 暫時只有業績文件"
+                    note = " · 暫時只有 SEC 文件" if any(r.get("form") == "8-K" for r in rows) else " · 暫時只有業績文件"
             add(int(not rows or bool(note)), f"{name}：{len(rows)} 項{note}", key, len(rows))
     if data.get("fng") is not None:
         add(0 if data["fng"].get("live") else 1, "恐懼與貪婪指數：" + ("今日數據" if data["fng"].get("live") else
@@ -213,3 +215,31 @@ def run(data, today=None, now=None):
     ok = data.get("fcov") == [part, full]
     add(0 if ok else 2, "選股器同數據狀態頁嘅基本面數目：" + ("一致" if ok else "唔一致"))
     return out
+
+
+def update_summary(data):
+    """Aggregate public counts only. A successful job may still have stale feeds."""
+    import os
+    path = os.getenv("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    stocks = data.get("stocks", [])
+    complete = coverage(stocks)[1]
+    missing = sum(bool(s.get("fill")) for s in stocks)
+    pending = len(fund_late(stocks))
+    rows = data.get("econ") or []
+    saved = data.get("econ_retained", 0)
+    lines = ["### KCDT 資料檢查", "", "| 項目 | 結果 |", "|---|---|",
+             f"| 美東收市 | {data.get('asof')} · {len(stocks)-missing}/{len(stocks)} |",
+             f"| 基本面 | 篩選齊備 {complete} · 待季報 {pending} |",
+             f"| 經濟日曆 | 共 {len(rows)} 項 · 沿用 {saved} 項 |",
+             f"| 最近核實 / 最後嘗試（UTC） | {data.get('econ_t') or '—'} / {data.get('econ_checked') or '—'} |",
+             f"| 官方來源 | BLS {sum(r.get('official') == 'BLS' for r in rows)} 項 · BEA 時間 {sum(r.get('schedule') == 'BEA' for r in rows)} 項 |",
+             f"| 消息 | {len(data.get('news') or [])} 條 |"]
+    problems = sum(bool(c.get('lv')) for c in data.get('checks', []))
+    if problems or saved or missing:
+        notice = f"資料檢查有 {problems} 項提示，日曆沿用 {saved} 項，缺收市價 {missing} 隻。"
+        lines.append("\n" + notice)
+        print("::warning title=KCDT data coverage::" + notice)
+    with open(path, "a", encoding="utf-8") as stream:
+        print("\n".join(lines), file=stream)

@@ -16,6 +16,24 @@ SPECIAL = {
 }
 
 
+def traded_product(name):
+    """Only explicit product names. Do not classify ordinary ETF managers as funds."""
+    if re.search(r"\bETNs?\b|\bexchange.traded notes?\b", str(name), re.I):
+        return "ETN"
+    if re.search(r"\b(ETF|exchange.traded fund)\b(?!.*\b(common stock|corporation|inc\.)\b)", str(name), re.I):
+        return "ETF"
+    return None
+
+
+def separate_products(meta, listed, sec_funds, company_names):
+    # An active common-stock listing wins over a stale fund symbol in an annual file.
+    names = dict(listed)
+    for t, name in meta["n"].items():
+        if traded_product(name) or (t in sec_funds and t not in company_names):
+            names.setdefault(t, sec_funds.get(t) or name)
+    return meta.loc[~meta.index.isin(names)], names
+
+
 def instrument_type(ticker, name):
     if re.search(r"\b(debentures?|mortgage bonds?)\b", name, re.I) or (ticker == "CCZ" and "ZONES" in name):
         return "上市債務證券"

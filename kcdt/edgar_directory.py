@@ -1,5 +1,6 @@
 """SEC company and fund directories. These identify securities, not IPO/trade dates."""
 import csv
+from datetime import date, timedelta
 import io
 import json
 import os
@@ -130,10 +131,18 @@ def filing_profile(doc, ticker, cik, day):
         raise ValueError("CIK or symbol changed")
     profile = dict(cik=cik, sic=str(doc.get("sic") or ""), industry=doc.get("sicDescription") or "")
     filings = doc["filings"]["recent"]
-    for form, filed in zip(filings["form"], filings["filingDate"], strict=True):
-        if form in {"S-1", "F-1", "424B4"} and filed <= day:
+    accessions = filings.get("accessionNumber", [])
+    cutoff = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
+    for i, (form, filed) in enumerate(zip(filings["form"], filings["filingDate"], strict=True)):
+        if date.fromisoformat(filed).isoformat() != filed or filed > day:
+            continue
+        if form in {"S-1", "F-1", "S-1/A", "F-1/A", "424B4"} and filed > profile.get("filed", ""):
             profile.update(form=form, filed=filed)
-            break
+        if form == "8-K" and cutoff < filed and i < len(accessions):
+            acc = accessions[i]
+            if isinstance(acc, str) and re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", acc):
+                link = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{acc}-index.htm"
+                profile.setdefault("reports", []).append(dict(day=filed, link=link))
     return profile
 
 
@@ -145,14 +154,24 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
     extra = (set(listings) & directory.keys()) - by_symbol.keys()
     recent = extra - set(cache.get("known", extra))
     candidates = {s for s, r in by_symbol.items() if not r.get("ind") or not r.get("sec")}
-    queue = sorted((candidates | recent | set(cache.get("pending", []))) & directory.keys(),
-                   key=lambda s: (s not in recent, s not in extra, cache.get(s, {}).get("checked", 0), s))
+    # Fill the cold-start gap gradually. Prioritise additions and dated candidates;
+    # a registration statement by itself is never a listing date.
+    cutoff = (date.fromisoformat(day) - timedelta(days=90)).isoformat()
+    dated = {t for t in extra if any((listings[t].get(k) or "") >= cutoff
+                                    for k in ("first", "expected", "listed", "priced"))}
+    tech = {t for t in ("NVDA", "AMD", "MSFT", "AAPL", "AVGO")
+            if t in by_symbol and by_symbol[t].get("sec") == "Technology"}
+    priority = recent | set(cache.get("pending", []))
+    queue = sorted((candidates | extra | tech) & directory.keys(),
+                   key=lambda s: (s not in priority, s not in tech, s not in dated, s not in candidates,
+                                  cache.get(s, {}).get("checked", 0), s))
     now, deadline = time.time(), time.monotonic() + seconds
     pending = (recent | set(cache.get("pending", []))) & extra
     for t in queue:
         cik = directory[t]["cik"]
         old = cache.get(t, {})
-        if old.get("cik") == cik and now - old.get("checked", 0) < 90 * 86400:
+        lifetime = 12 * 3600 if t in tech else (7 if t in dated else 90) * 86400
+        if old.get("cik") == cik and now - old.get("checked", 0) < lifetime:
             pending.discard(t)
             continue
         if limit <= 0 or time.monotonic() >= deadline:
@@ -164,7 +183,12 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
             pending.discard(t)
         except ERRORS as exc:
             print("SEC issuer lookup deferred:", t, type(exc).__name__)
-            break
+            # A malformed or delisted issuer must not starve the rest. Stop
+            # network requests on a service-wide error, including rate limits.
+            if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 404:
+                continue
+            if isinstance(exc, (OSError, requests.RequestException)):
+                break
     for t in (by_symbol.keys() | extra) & directory.keys():
         info = cache.get(t, {})
         if info.get("cik") != directory[t]["cik"]:
@@ -176,6 +200,8 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
                     listings[t]["issuerCik"] = info["cik"]
         else:
             row = by_symbol[t]
+            if t in tech and info.get("reports"):
+                row["secReports"] = info["reports"]
             if not row.get("ind") and info["industry"]:
                 row.update(ind=info["industry"], sic=info["sic"])
             if not row.get("sec") and info["sic"] in SECTORS:
@@ -185,10 +211,11 @@ def enrich(directory, rows, listings, folder, day, limit=15, seconds=15):
         save(path, cache)
 
 
-def add_directory(data, folder, day):
+def add_directory(data, folder, day, *, fund_names=None):
     """Extend search without putting unpriced listings into the ranked universe."""
     companies_by_symbol = refresh(folder, day)
-    fund_names = refresh(folder, day, etfs=True)
+    if fund_names is None:
+        fund_names = refresh(folder, day, etfs=True)
     stocks = data["stocks"]
     ranked = {r["s"] for r in stocks} | set(data.get("special", {}))
     names = data.setdefault("etfNames", {})

@@ -83,6 +83,8 @@ def public_risk_data(data):
 
 def write_page(data):
     """site/index.html (everything but the stock rows) and site/stocks.js, plus the static files the page loads."""
+    from .checks import update_summary
+    update_summary(data)
     write_static()  # also from the econ / pre-market refreshes, so a page that needs a new static file never ships without it
     data = public_risk_data(data)
     # Intraday builds can start from a snapshot generated before the EPS fix.
@@ -95,7 +97,7 @@ def write_page(data):
     (OUT / "data.json").write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     (OUT / "index.html").write_text(render(data), encoding="utf-8")
     (OUT / "stocks.js").write_text(pack_stocks(data), encoding="utf-8")
-    version = {k: data.get(k) for k in ("built", "econ_t", "news_t", "news_checked", "pm_t")}
+    version = {k: data.get(k) for k in ("built", "econ_t", "econ_checked", "econ_retained", "news_t", "news_checked", "pm_t")}
     version["nq_t"] = (data.get("nq") or {}).get("at")
     version["nq_rev"] = (data.get("nq") or {}).get("revision", 0)
     feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news")}
@@ -373,6 +375,16 @@ def main():
             print("SEC cache warm-up deferred:", exc)
         print("warm run: caches refreshed, nothing published")
         return
+    from .edgar_directory import add_directory, refresh
+    from .verified import separate_products
+    today = pd.Timestamp.now(tz=NY).date()
+    try:
+        listings, products = load_listings(ROOT / "cache", today)
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError) as exc:
+        say(f"IPO directory deferred: {exc}")
+        listings, products = None, {}
+    sec_funds = refresh(ROOT / "cache", today.isoformat(), etfs=True)
+    all_meta, products = separate_products(all_meta, products, sec_funds, listings[0] if listings else {})
     data = build(px, all_meta, fund, fear_greed(ROOT / "cache" / "fear_greed.json"), earn, done, prof, ydates)
     review_large_moves(data["stocks"], px["Close"], px["Close"]["^GSPC"].dropna().index)
     def quarter_status():
@@ -384,32 +396,36 @@ def main():
     data["fcov"] = list(coverage(data["stocks"]))
     say(f"SEC quarters: {data['secStatus']}")
     say(f"After SEC: {quarter_status()}")
-    try:
-        listings, data["etfNames"] = load_listings(ROOT / "cache", pd.Timestamp.now(tz=NY).date())
+    data["etfNames"] = products
+    if listings is not None:
         data["ipoStatus"] = listings[4]
         data["listings"] = searchable(px, data["stocks"], data["special"], listings)
         for row in data["stocks"]:
             if row.get("fill") and row["s"] not in listings[0]:
                 row["listingReview"] = True
-    except RuntimeError as exc:
-        # A cold-cache directory outage must not block the market close.
-        say(f"IPO directory unavailable: {exc}; trying last published names")
+    else:
+        say("Using last published IPO directory")
         from urllib.request import urlopen
         try:
             with urlopen(SITE + "data.json", timeout=20) as response:
                 published = json.load(response)
                 prior = published.get("listings", {})
-                data["etfNames"] = published.get("etfNames", {})
+                ranked = {s["s"] for s in data["stocks"]}
+                data["etfNames"].update({t: n for t, n in published.get("etfNames", {}).items()
+                                         if t not in ranked and t not in products})
             occupied = {s["s"] for s in data["stocks"]} | set(data["special"])
             data["listings"] = {t: {k: v for k, v in row.items() if k not in ("chg", "d50", "ma50")}
                                 for t, row in prior.items() if t not in occupied and
                                 (not row.get("expected") or row["expected"] >= data["asof"])}
         except (OSError, ValueError) as fallback_error:
             say(f"Last published IPO names unavailable: {fallback_error}")
-    from .edgar_directory import add_directory
-    official_etfs = add_directory(data, ROOT / "cache", pd.Timestamp.now(tz=NY).date().isoformat())
-    data["econ"], data["econ_t"] = economic_calendar(agencies=True, labels_file="cache/econ_labels.json",
-                                                         days_file="cache/econ_days.json", published_url=SITE + "data.json"), now_utc()
+    official_etfs = add_directory(data, ROOT / "cache", today.isoformat(), fund_names=sec_funds)
+    for ticker in data["etfNames"].keys() & data.get("listings", {}).keys():
+        data["listings"].pop(ticker)
+    from .agency import save_calendar
+    econ = economic_calendar(agencies=True, labels_file="cache/econ_labels.json",
+                                                         days_file="cache/econ_days.json", published_url=SITE + "data.json")
+    save_calendar(data, econ)
     update_news(data, headlines(), published_url=SITE + "updates.json")
     if len(data["stocks"]) < 1000:
         sys.exit(f"only {len(data['stocks'])} stocks computed, refusing to publish")

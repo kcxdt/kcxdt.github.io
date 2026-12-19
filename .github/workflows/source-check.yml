@@ -1,11 +1,15 @@
 name: Independent public source checks
 on:
   push:
-    branches: [codex/official-sources]
+    branches: [codex/official-sources, codex/data-reliability]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: source-check-${{ github.run_id }}
+  queue: max
 
 jobs:
   sources:
@@ -27,6 +31,8 @@ jobs:
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -m tests.check_sources
+      - name: Replay public snapshot in isolation (no cache or deployment)
+        run: python -m tests.check_pipeline
       - name: Verify isolated mobile widgets
         run: |
           pip install playwright

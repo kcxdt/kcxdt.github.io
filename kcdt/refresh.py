@@ -5,6 +5,9 @@ The full build runs once after the US close; this runs a few times during the US
 It also looks up today's earnings results (pre-market reporters in the morning, after-close ones in the
 evening: the close build dispatches this run when it finishes), so the 盤前需知 page shows them that night."""
 import json
+import os
+from pathlib import Path
+import sys
 
 import pandas as pd
 
@@ -30,14 +33,16 @@ def apply_live_results(data):
             row["fst"] = fund_stale(row)
 
 
-def main():
-    path = OUT / "data.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
+def collect(data):
+    """Only the small public feed delta travels between the two jobs."""
+    from .agency import save_calendar
+    before = {key: data.get(key) for key in ("built", "asof", "econ_t", "econ_checked", "news_checked", "pm_t")}
+    before["earn_t"] = (data.get("earn_live") or {}).get("t")
+    before["nq"] = data.get("nq")
     econ = economic_calendar(agencies=True, labels_file="cache/econ_labels.json", days_file="cache/econ_days.json",
                              prev=data.get("econ"))
-    if econ:  # keep the last good copy when Nasdaq fails
-        data["econ"], data["econ_t"] = econ, now_utc()
-    news = update_news(data, headlines())
+    save_calendar(data, econ)
+    update_news(data, headlines())
     try:
         from .premarket import live_results
         live = live_results(data, pd.Timestamp.now(tz="America/New_York"), data.get("earn_live"))
@@ -47,6 +52,51 @@ def main():
         print("live results failed:", e)
     from .nq import update as update_nq
     update_nq(data)
+    return {"base": before, "feed": {k: data.get(k) for k in
+            ("econ", "econ_t", "econ_checked", "econ_retained", "news", "news_t", "news_checked", "nq", "earn_live")}}
+
+
+def merge_feed(data, batch):
+    """Compare each feed with the base it was collected against, not job finish order."""
+    base, feed = batch["base"], batch["feed"]
+    if not base.get("built") or any(data.get(k) != base[k] for k in ("built", "asof")):
+        return False
+    changed = False
+    for fields in (("econ", "econ_t", "econ_checked", "econ_retained"), ("news", "news_t", "news_checked")):
+        check = fields[2]
+        if check == "econ_checked" and any(data.get(k) != base[k] for k in ("econ_t", "pm_t")):
+            continue
+        if data.get(check) == base[check] and feed.get(check) and feed[check] > (data.get(check) or ""):
+            data.update({k: feed[k] for k in fields})
+            changed = True
+    newer, old = feed.get("nq") or {}, data.get("nq") or {}
+    if (newer.get("at") and (newer["at"] > old.get("at", "") or
+            (old == (base.get("nq") or {}) and newer["at"] == old.get("at")
+             and newer.get("revision", 0) > old.get("revision", 0)))):
+        data["nq"] = newer
+        changed = True
+    live = feed.get("earn_live") or {}
+    if live.get("t") and (data.get("earn_live") or {}).get("t") == base["earn_t"] and live["t"] > (base["earn_t"] or ""):
+        data["earn_live"] = live
+        changed = True
+    return changed
+
+
+def main(mode="inline", packet=None):
+    data = json.loads((OUT / "data.json").read_text(encoding="utf-8"))
+    if mode == "collect":
+        packet.write_text(json.dumps(collect(data), ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        return
+    if mode == "publish":
+        ready = merge_feed(data, json.loads(packet.read_text(encoding="utf-8")))
+        if os.getenv("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+                print("publish=" + str(ready).lower(), file=stream)
+        if not ready:
+            print("Snapshot changed during collection; keeping newer site.")
+            return
+    else:
+        collect(data)
     apply_live_results(data)
     if not data.get("etfs"):  # the close build makes the ETF map; a site built before that feature gets it here
         try:
@@ -61,8 +111,13 @@ def main():
     except Exception as e:
         print("checks failed, keeping the close build's:", e)
     write_page(data)
-    print(f"refreshed: {len(econ)} econ rows, {len(news)} headlines including backups")
+    print(f"refreshed: {len(data.get('econ') or [])} econ rows, {len(data.get('news') or [])} headlines")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 1:
+        main()
+    elif len(sys.argv) == 3 and sys.argv[1] in {"collect", "publish"}:
+        main(sys.argv[1], Path(sys.argv[2]))
+    else:
+        raise SystemExit("Use python -m kcdt.refresh [collect|publish FILE]")

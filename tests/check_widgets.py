@@ -12,9 +12,14 @@ def check_site(browser):
     # Run the integrated template against synthetic data, without ever connecting
     # this preview to production quotes, cloud accounts or third-party widgets.
     data, _ = _checked_build()
-    data.update(built="2026-10-27T21:30Z", listings={"KCTST": {"n": "Test issuer", "edgar": 123}},
+    data.update(built="2026-10-27T21:30Z", listings={"KCTST": {"n": "Test issuer", "edgar": 123,
+                                                        "form": "S-1/A", "filed": data["asof"]}},
                 etfNames={"EXETF": "Example ETF"}, news=[dict(t="2026-10-27T20:00Z", cat="Markets",
                 via="bea", src="BEA", title="BEA test release", link="https://www.bea.gov/news/")])
+    data.update(econ=[dict(e="GDP", d=data["asof"], u=data["asof"]+"T12:30Z", retained=True)],
+                econ_retained=1, econ_checked="2026-10-27T21:30Z",
+                checks=[dict(k="econ", t="economic calendar", n=1, lv=1)])
+    data["stocks"][0].update(ndx=True, edate="2026-10-15", erep="2026-07-15", edts=1)
     files = {"/": ("text/html; charset=utf-8", site.render(data)),
              "/stocks.js": ("application/javascript", site.pack_stocks(data)),
              "/market-widgets.js": ("application/javascript", Path("kcdt/static/market-widgets.js").read_text())}
@@ -38,6 +43,17 @@ def check_site(browser):
             preview.evaluate("name=>location.hash=name", name)
             view = "security" if name.startswith("s/") else name
             preview.locator("#v-" + view).wait_for(state="visible")
+            if name == "news":
+                preview.locator('#newscat [data-c="Technology"]').click()
+                assert "NVIDIA" in preview.locator("#news").inner_text()
+                assert "0 條" in preview.locator("#newsnote").inner_text()
+            if name == "earnings":
+                assert "等待核實" in preview.locator("#earn-recent").inner_text()
+            if name == "about":
+                assert "沿用 1 項" in preview.locator("#dchecks").inner_text()
+            if name == "ipo":
+                assert "S-1/A" in preview.locator("#ipo-source").text_content()
+                assert "KCTST" not in preview.locator("#ipo-body").text_content()
             if name in ("news", "earnings"):
                 boxes = preview.locator("#v-" + view + " details[data-market-widget]")
                 assert boxes.count() == (2 if name == "news" else 1)
@@ -49,6 +65,9 @@ def check_site(browser):
                     box.locator("iframe").wait_for(state="detached")
             assert not errors, (name, errors)
         assert "Test issuer" in preview.locator("#security-info").inner_text()
+        preview.evaluate("location.hash='s/EXETF'")
+        preview.locator("#v-etf").wait_for(state="visible")
+        assert preview.url.endswith("#e/EXETF") and not errors, errors
         print("Verified site routes and on-demand embeds at", width)
         preview.close()
 

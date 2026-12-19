@@ -251,7 +251,11 @@ def _verified_period(row, metrics):
     """A filed quarterly pair may end a few days across a vendor's calendar month boundary."""
     if row.get("fst"):
         return metrics
-    expected = row["qend"]
+    expected = row.get("qend")
+    if not expected:
+        # A confirmed report can anchor an otherwise undated row. A single
+        # series cannot establish that EPS and revenue cover the same quarter.
+        return metrics if row.get("erep") and _complete(metrics) else {}
     if _complete(metrics):
         actual = metrics["eps"]["end"]
         if abs((date.fromisoformat(actual) - date.fromisoformat(expected)).days) <= 7:
@@ -328,7 +332,9 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     # qend can anchor a verification when no announcement date exists. It must
     # never be published as an earnings date or clear an undated pending report.
     def anchor(row):
-        return row.get("erep") or row.get("qend")
+        if row.get("fst"):
+            return row.get("erep")
+        return max(row.get("erep") or "", row.get("qend") or "")
 
     def queue_order(row):
         prior = cache.get(row["s"], {})
@@ -339,8 +345,8 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
 
     pending = sorted((r for r in stocks if r.get("fst") and r.get("erep") and r["erep"] <= asof),
                      key=queue_order)
-    verify = sorted((r for r in stocks if not r.get("fst") and r.get("qend")
-                     and r["qend"] <= asof and anchor(r) <= asof), key=queue_order)
+    verify = sorted((r for r in stocks if not r.get("fst") and anchor(r) and anchor(r) <= asof
+                     and (r.get("qend") or not r.get("eqv"))), key=queue_order)
     headers = {"User-Agent": os.getenv("SEC_USER_AGENT") or "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
     def get(url):
         time.sleep(0.2)
@@ -368,13 +374,15 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
         else:
             other.append(r)
     retries = [r for group in zip_longest(need_eps, need_revenue, other) for r in group if r]
-    conflicts = [r for r in verify if r.get("eqd") and r["eqd"][0] != r["qend"][:7]]
-    regular = [r for r in verify if not r.get("eqd") or r["eqd"][0] == r["qend"][:7]]
+    def conflict(row):
+        return row.get("eqd") and row.get("qend") and row["eqd"][0] != row["qend"][:7]
+    conflicts = [r for r in verify if conflict(r)]
+    regular = [r for r in verify if not conflict(r)]
     conflict_slots = max_calls // 4
     order = fresh + conflicts[:conflict_slots] + retries + conflicts[conflict_slots:]
     # Never take slots from newly reported firms. Rotate the remaining budget
     # across the rest of the universe; cached results apply even at zero budget.
-    regular.sort(key=lambda r: (queue_order(r)[:2], not r.get("ndx"), r.get("sq") is not None))
+    regular.sort(key=lambda r: (queue_order(r)[:2], not r.get("ndx"), bool(r.get("eqv")), r.get("sq") is not None))
     regular_symbols = {r["s"] for r in regular}
     order += complete_rows + regular
     failures = 0
