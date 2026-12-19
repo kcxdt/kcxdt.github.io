@@ -24,15 +24,24 @@ def check_site(browser):
              "/stocks.js": ("application/javascript", site.pack_stocks(data)),
              "/market-widgets.js": ("application/javascript", Path("kcdt/static/market-widgets.js").read_text())}
 
+    requests = []
     def respond(route):
         url = urlsplit(route.request.url)
         if url.hostname == "preview.invalid" and url.path in files:
             mime, content = files[url.path]
+            if url.path == "/stocks.js":
+                requests.append(url.query)
+                if len(requests) == 1:
+                    content = site.pack_stocks(dict(data, built="wrong-build"))
+                elif len(requests) == 2:
+                    route.abort()
+                    return
             route.fulfill(content_type=mime, body=content)
         else:
             route.abort()
 
     for width in (390, 1440):
+        requests.clear()
         preview = browser.new_page(viewport={"width": width, "height": 880})
         errors = []
         preview.on("pageerror", lambda exc: errors.append(str(exc)[:180]))
@@ -44,6 +53,8 @@ def check_site(browser):
             view = "security" if name.startswith("s/") else name
             preview.locator("#v-" + view).wait_for(state="visible")
             if name == "news":
+                assert len(requests) == 3 and all("retry=" in q for q in requests[1:])
+                assert preview.evaluate("S.length") == len(data["stocks"])
                 preview.locator('#newscat [data-c="Technology"]').click()
                 assert "NVIDIA" in preview.locator("#news").inner_text()
                 assert "0 條" in preview.locator("#newsnote").inner_text()

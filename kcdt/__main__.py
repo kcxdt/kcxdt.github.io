@@ -385,8 +385,26 @@ def main():
         listings, products = None, {}
     sec_funds = refresh(ROOT / "cache", today.isoformat(), etfs=True)
     all_meta, products = separate_products(all_meta, products, sec_funds, listings[0] if listings else {})
+    from .fetch import verify_volume, close_reasons
+    volume_status, provisional = None, set()
+    try:
+        volume_status, provisional = verify_volume(px, meta)
+        say(f"Closing volume: {volume_status}")
+    except Exception as exc:
+        say(f"Volume check deferred: {type(exc).__name__}")
+        provisional = set(meta.index)
     data = build(px, all_meta, fund, fear_greed(ROOT / "cache" / "fear_greed.json"), earn, done, prof, ydates)
+    if volume_status:
+        data["volumeStatus"] = volume_status
+    for row in data["stocks"]:
+        if row["s"] in provisional and not row.get("fill"):
+            row["volumeProvisional"] = True
     review_large_moves(data["stocks"], px["Close"], px["Close"]["^GSPC"].dropna().index)
+    from .edgar_directory import confirm_reports
+    try:
+        confirm_reports(data["stocks"], ROOT / "cache", data["asof"], directory_day=today.isoformat())
+    except Exception as exc:
+        say(f"SEC results deferred: {type(exc).__name__}")
     def quarter_status():
         rows = data["stocks"]
         return dict(full=coverage(rows)[1], total=len(rows), mismatch=sum(eps_issue(s) == "mismatch" for s in rows),
@@ -420,10 +438,20 @@ def main():
         except (OSError, ValueError) as fallback_error:
             say(f"Last published IPO names unavailable: {fallback_error}")
     official_etfs = add_directory(data, ROOT / "cache", today.isoformat(), fund_names=sec_funds)
+    from .edgar_directory import offerings
+    try:
+        data["ipoFilings"] = offerings(ROOT / "cache", today)
+        say(f"SEC recent registrations and prospectuses: {len(data['ipoFilings'])}")
+    except Exception as exc:
+        say(f"SEC offering index deferred: {type(exc).__name__}")
+    try:
+        close_reasons(data["stocks"], px, data["asof"])
+    except Exception as exc:
+        say(f"Price issue classification deferred: {type(exc).__name__}")
     for ticker in data["etfNames"].keys() & data.get("listings", {}).keys():
         data["listings"].pop(ticker)
     from .agency import save_calendar
-    econ = economic_calendar(agencies=True, labels_file="cache/econ_labels.json",
+    econ = economic_calendar(agencies=True, releases=True, labels_file="cache/econ_labels.json",
                                                          days_file="cache/econ_days.json", published_url=SITE + "data.json")
     save_calendar(data, econ)
     update_news(data, headlines(), published_url=SITE + "updates.json")
@@ -446,7 +474,7 @@ def main():
     OUT.mkdir(exist_ok=True)
     data["pm_t"], data["pm_d"] = keep_history(data, hist)
     from .nq import update as update_nq
-    update_nq(data)
+    update_nq(data, previous_url=SITE + "updates.json")
     data["checks"] = run_checks(data)
     for c in data["checks"]:
         print("check:", "ok" if c["lv"] == 0 else "LOOK" if c["lv"] == 1 else "PROBLEM", c["t"])

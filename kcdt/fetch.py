@@ -821,7 +821,7 @@ def _econ_day(ask, tries=1):
     return None
 
 
-def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, now=None, published_url=None, agencies=False):
+def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, now=None, published_url=None, agencies=False, releases=False):
     """US releases for this week and next: [{d, u (UTC time), e (event), a (actual), c (consensus), p (previous)}].
 
     Nasdaq files each day's releases under the next day's date (the 2026-10-28 FOMC decision comes back for
@@ -841,7 +841,7 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
         except Exception:
             kept = {}
     keep_fields = ("d", "u", "e", "a", "c", "p", "checkedAt", "series", "official", "per", "ref", "schedule",
-                   "scheduleAt", "labelCheck", "unconf", "calendarAt")
+                   "scheduleAt", "labelCheck", "unconf", "calendarAt", "src")
     previous = list(prev or [])
     shown = {}  # the rows the site shows now
     for r in previous:
@@ -933,6 +933,12 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
         if stamp.tzinfo is None:
             stamp = stamp.tz_localize("UTC")
         enhance(out, days, stamp.to_pydatetime(), previous)
+        if releases:
+            from .releases import supplement
+            try:
+                supplement(out, stamp.to_pydatetime(), previous)
+            except Exception as exc:
+                print("Release supplements deferred:", type(exc).__name__)
         out.sort(key=lambda row: (row["d"], row.get("u") or ""))
     if path:
         path.parent.mkdir(exist_ok=True)
@@ -988,7 +994,7 @@ def fear_greed(cache_file):
         return None
 
 
-def _quotes(symbols, size=400):
+def _quotes(symbols, size=400, *, timeout=30):
     """Yahoo's batch quote (the numbers on a quote page): {symbol: {regularMarketPrice, ...Open, ...DayHigh,
     ...DayLow, ...Volume, regularMarketTime}}. 500 symbols come back in one request."""
     from yfinance.data import YfData
@@ -996,12 +1002,82 @@ def _quotes(symbols, size=400):
     for i in range(0, len(symbols), size):
         try:
             r = yd.get_raw_json("https://query1.finance.yahoo.com/v7/finance/quote",
-                                params={"symbols": ",".join(symbols[i:i + size])})
+                                params={"symbols": ",".join(symbols[i:i + size])}, timeout=timeout)
             out.update({q["symbol"]: q for q in r["quoteResponse"]["result"]})
         except Exception as e:
             print("quotes failed:", symbols[i], e)
         time.sleep(0.5)
     return out
+
+
+def verify_volume(px, meta, *, quotes=None, seconds=16):
+    """Second read after the fundamentals fetch, before any volume signals are computed."""
+    from .mkt import NY, close_minute
+    session = px["Close"]["^GSPC"].dropna().index[-1]
+    day = session.date().isoformat()
+    close, volume = px["Close"].loc[session], px["Volume"].loc[session]
+    pool = meta.index.intersection(close.dropna().index).intersection(volume.index)
+    previous = volume.reindex(pool).fillna(0)
+    pool = sorted(pool, key=lambda t: (not bool(meta.at[t, "ndx"]), -float(previous[t])))
+    checked, revised = set(), set()
+    deadline = time.monotonic() + seconds
+    for i in range(0, len(pool), 400):
+        if time.monotonic() >= deadline:
+            break
+        batch = pool[i:i+400]
+        got = quotes(batch) if quotes else _quotes(batch, timeout=5)
+        if not got:
+            break
+        for t in batch:
+            q = got.get(t) or {}
+            try:
+                ts = pd.Timestamp(q["regularMarketTime"], unit="s", tz="UTC").tz_convert(NY)
+                c, v = float(q["regularMarketPrice"]), float(q["regularMarketVolume"])
+                old = volume[t]
+                if (q.get("symbol") != t or ts.date() != session.date() or
+                        ts.hour*60 + ts.minute < close_minute(day) or
+                        not math.isfinite(c) or c <= 0 or abs(close[t]-c) >= .005 or
+                        not 0 < v < 2**53 or not v.is_integer() or (pd.notna(old) and v < old)):
+                    continue
+                checked.add(t)
+                if pd.isna(old) or old != v:
+                    px["Volume"].at[session, t] = int(v)
+                    revised.add(t)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+    return {"day": day, "checked": len(checked), "revised": len(revised), "total": len(pool)}, set(pool)-checked
+
+
+def close_reasons(rows, px, asof):
+    """Missing prices alone cannot establish a halt, a delisting or zero trades."""
+    missing = [s for s in rows if s.get("fill")]
+    if not missing:
+        return
+    halts = {}
+    try:
+        from xml.etree import ElementTree
+        r = requests.get("https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts", timeout=(2, 4))
+        r.raise_for_status()
+        for item in ElementTree.fromstring(r.content).iter("item"):
+            tags = {v.tag.split("}")[-1].lower(): (v.text or "").strip() for v in item}
+            if (tags.get("haltdate") == pd.Timestamp(asof).strftime("%m/%d/%Y")
+                    and not tags.get("resumptiontradetime")):
+                halts[tags.get("issuesymbol")] = tags.get("reasoncode")
+    except Exception as exc:
+        print("Halt check deferred:", type(exc).__name__)
+    for s in missing:
+        t = s["s"]
+        recent = px["Volume"].loc[px["Volume"].index.strftime("%Y-%m-%d") < asof, t].tail(5)
+        if t in halts:
+            s["closeReason"] = "交易所當日有停牌通告，未核實恢復交易時間"
+        elif s.get("listingReview"):
+            s["closeReason"] = "交易所名冊未見代號，待核對停牌或轉碼"
+        elif len(recent) == 5 and (recent == 0).all():
+            s["closeReason"] = "前 5 日來源成交量均為 0，當日成交待查"
+        elif s.get("volumeUnconfirmed"):
+            s["closeReason"] = "未核實正成交量，保留上次報價"
+        else:
+            s["closeReason"] = "未取得當日有效報價，交易狀態待查"
 
 
 def fill_last_day(px, quotes=None):

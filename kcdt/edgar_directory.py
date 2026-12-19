@@ -136,7 +136,7 @@ def filing_profile(doc, ticker, cik, day):
     for i, (form, filed) in enumerate(zip(filings["form"], filings["filingDate"], strict=True)):
         if date.fromisoformat(filed).isoformat() != filed or filed > day:
             continue
-        if form in {"S-1", "F-1", "S-1/A", "F-1/A", "424B4"} and filed > profile.get("filed", ""):
+        if form in OFFER_FORMS and filed > profile.get("filed", ""):
             profile.update(form=form, filed=filed)
         if form == "8-K" and cutoff < filed and i < len(accessions):
             acc = accessions[i]
@@ -230,3 +230,125 @@ def add_directory(data, folder, day, *, fund_names=None):
     data["edgarDirectory"] = dict(search=len(new_records), funds=len(fund_names),
                                   industries=sum(bool(r.get("sic")) for r in stocks))
     return bool(fund_names)
+
+
+def result_filing(doc, ticker, cik, expected, asof):
+    """Only an identified issuer's results item on the expected event date."""
+    if int(doc["cik"]) != cik or ticker not in {symbol(x) for x in doc["tickers"]}:
+        return
+    f = doc["filings"]["recent"]
+    for form, report, filed, items, acc in zip(*(f[k] for k in
+            ("form", "reportDate", "filingDate", "items", "accessionNumber")), strict=True):
+        if (form == "8-K" and report == expected and expected <= filed <= asof
+                and "2.02" in {x.strip() for x in items.split(",")}
+                and re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", acc)):
+            return acc
+
+
+def set_report(row, day):
+    from .checks import fund_stale
+    from .compute import enrich_earnings
+    enrich_earnings(row, {"reported": day}, {})
+    if (row.get("eold") or "") <= day:
+        row.pop("eold", None)
+    if not row.get("edate"):
+        for field in ("edts", "edend", "ederr"):
+            row.pop(field, None)
+    if fund_stale(row):
+        row["fst"] = True
+
+
+def confirm_reports(rows, folder, asof, *, directory_day=None, limit=12, seconds=12):
+    cutoff = (date.fromisoformat(asof) - timedelta(days=7)).isoformat()
+    from .sec import ISSUER_QUARTERS
+    known = {s: (d, record[-1]) for (s, d), record in ISSUER_QUARTERS.items() if cutoff <= d <= asof}
+    for row in rows:
+        if row["s"] not in known:
+            continue
+        d, url = known[row["s"]]
+        if (row.get("erep") or "") < d:
+            set_report(row, d)
+            row["reportSource"] = url
+    due = [(d, r) for r in rows for d in [r.get("eold") or r.get("edate")]
+           if d and cutoff <= d <= asof and (r.get("erep") or "") < d]
+    if not due or not os.getenv("SEC_USER_AGENT"):
+        return
+    directory = refresh(folder, directory_day or asof)
+    path = Path(folder) / "results-8k.json"
+    saved = {k: v for k, v in load(path).items() if k[:10] >= cutoff}
+    deadline = time.monotonic() + seconds
+    calls = 0
+    for day, row in sorted(due, key=lambda x: (x[0], bool(x[1].get("ndx"))), reverse=True):
+        ticker = row["s"]
+        cik = directory.get(ticker, {}).get("cik")
+        if not cik:
+            continue
+        key = f"{day}:{ticker}:{cik}"
+        if key not in saved and calls < limit and time.monotonic() < deadline:
+            calls += 1
+            try:
+                doc = get(f"{EDGAR}{cik:010d}.json").json()
+                accession = result_filing(doc, ticker, cik, day, asof)
+                if accession:
+                    saved[key] = accession
+            except ERRORS as exc:
+                print("SEC results deferred:", ticker, type(exc).__name__)
+        if key in saved:
+            set_report(row, day)
+            row["result8K"] = saved[key]
+            row["reportSource"] = (f"https://www.sec.gov/Archives/edgar/data/{cik}/"
+                                   f"{saved[key].replace('-', '')}/{saved[key]}-index.htm")
+    save(path, saved)
+
+
+OFFER_FORMS = {"S-1", "F-1", "S-1/A", "F-1/A", "424B4"}
+
+
+def offering_index(text, day):
+    """Keep the filing separate from the calendar. A form does not establish an IPO."""
+    records = []
+    valid = False
+    for line in text.splitlines():
+        fields = [s.strip() for s in line.split("|")]
+        if len(fields) != 5:
+            continue
+        cik, name, form, filed, path = fields
+        match = re.fullmatch(r"edgar/data/([0-9]+)/([0-9]{10}-[0-9]{2}-[0-9]{6})[.]txt", path)
+        if not (match and cik.isdigit() and int(match[1]) == int(cik) and name):
+            continue
+        valid = True
+        if filed in (day, day.replace("-", "")) and form in OFFER_FORMS:
+            records.append(dict(cik=int(cik), n=name, form=form, filed=day, acc=match[2]))
+    if not valid:
+        raise ValueError("no valid SEC index records")
+    return records
+
+
+def offerings(folder, day, *, seconds=10):
+    path = Path(folder) / "offering-index.json"
+    cutoff = day - timedelta(days=14)
+    saved = {d: rows for d, rows in load(path).items() if cutoff.isoformat() <= d <= day.isoformat()}
+    deadline = time.monotonic() + seconds
+    if os.getenv("SEC_USER_AGENT"):
+        attempts = 0
+        for i in range(14):
+            when = day - timedelta(days=i)
+            d = when.isoformat()
+            if when.weekday() >= 5 or d in saved:
+                continue
+            if attempts >= 3 or time.monotonic() >= deadline:
+                break
+            attempts += 1
+            root = f"https://www.sec.gov/Archives/edgar/daily-index/{when.year}/QTR{(when.month-1)//3+1}/"
+            try:
+                raw = get(root + f"master.{when:%Y%m%d}.idx").content.decode("latin1")
+                saved[d] = offering_index(raw, d)
+            except ERRORS as exc:
+                print("SEC daily index deferred:", d, type(exc).__name__)
+        if saved:
+            save(path, saved)
+    latest = {}
+    for d in sorted(saved, reverse=True):
+        for row in saved[d]:
+            latest.setdefault(row["cik"], row)
+    return list(latest.values())[:100]

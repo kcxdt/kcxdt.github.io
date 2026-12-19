@@ -17,21 +17,24 @@ def valid_bars(rows):
 def snapshot(bars, now):
     now = pd.Timestamp(now).tz_convert(NY)
     day = now.date().isoformat()
-    if now.hour >= 18:
+    if now.hour >= 18 and is_trading_day((now.date() + pd.Timedelta(days=1)).isoformat()):
         day = adjacent_session(day, 1)
     elif not is_trading_day(day):
-        return None
+        day = adjacent_session(day, -1)
     midnight = pd.Timestamp(day, tz=NY)
     prev = adjacent_session(day, -1)
     prior = pd.Timestamp(prev, tz=NY)
     evening = midnight.date() - pd.Timedelta(days=1)
     start = pd.Timestamp(f"{evening} 18:00", tz=NY)
-    cutoff = (now - pd.Timedelta(minutes=15)).floor("5min")
+    # Cap closed markets at the last eligible NY session. No weekend/holiday
+    # ticks can silently move Friday's close into Monday's range.
+    cutoff = min((now.tz_convert("UTC") - pd.Timedelta(minutes=15)).floor("5min").tz_convert(NY),
+                 midnight + pd.Timedelta(hours=17))
     if cutoff <= start:
         return None
     bars = valid_bars(bars.tz_convert(NY)).sort_index(kind='stable')
     bars = bars[~bars.index.duplicated(keep="last")]
-    bars = bars[(bars.index < cutoff) & (bars.index.minute % 5 == 0) & (bars.index.second == 0)]
+    bars = bars[(bars.index < cutoff) & (bars.index.minute % 5 == 0) & (bars.index == bars.index.floor("min", ambiguous=False))]
     session = bars[bars.index >= start]
     if session.empty:
         return None
@@ -73,7 +76,7 @@ def complete_bars(bars, minute):
     """A 5m gap can be filled only by all five 1m bars from the same source."""
     fields = ["High", "Low", "Close", "Volume"]
     one = valid_bars(minute[fields]).dropna().sort_index(kind='stable')
-    one = one[(one.index.second == 0) & ~one.index.duplicated(keep="last")]
+    one = one[(one.index == one.index.floor("min", ambiguous=False)) & ~one.index.duplicated(keep="last")]
     groups = one.resample("5min")
     five = groups.agg(dict(High="max", Low="min", Close="last", Volume="sum"))
     five = five[groups.Close.count() == 5]
@@ -83,20 +86,82 @@ def complete_bars(bars, minute):
     return pd.concat([main, five[~five.index.isin(main.index)]]).sort_index()
 
 
-def update(data, now=None):
+def confirm_ranges(result, bars, coarse):
+    """A continuous 15m series can verify completed high/low windows only."""
+    if coarse is None or coarse.empty:
+        return
+    fine = valid_bars(bars.tz_convert(NY))
+    coarse = valid_bars(coarse.tz_convert(NY))
+    at = pd.Timestamp(result["at"]).tz_convert(NY)
+    opening = pd.Timestamp(result["day"] + " 09:30", tz=NY)
+    if at < opening:
+        return
+    for key, hours in (("overnight", 15.5), ("pre", 5.5)):
+        if not result["gaps"].get(key):
+            continue
+        start = opening - pd.Timedelta(hours=hours)
+        idx = pd.date_range(start, opening, freq="15min", inclusive="left")
+        group = coarse[coarse.index.isin(idx)].sort_index()
+        if not group.index.equals(idx):
+            continue
+        seen = fine[(fine.index >= start) & (fine.index < opening)]
+        if seen.empty:
+            continue
+        aligned = group.loc[seen.index.floor("15min")]
+        if (seen.High.to_numpy() > aligned.High.to_numpy()).any() or (
+                seen.Low.to_numpy() < aligned.Low.to_numpy()).any():
+            continue
+        result[key] = dict(high=float(group.High.max()), low=float(group.Low.min()), interval="15m")
+        result["partial"].pop(key, None)
+
+
+def update(data, now=None, *, previous_url=None):
+    now = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz=NY)).tz_convert(NY)
+    if previous_url and not data.get("nq"):
+        try:
+            import requests
+            resp = requests.get(previous_url, timeout=(2, 4))
+            resp.raise_for_status()
+            saved = resp.json().get("nq") or {}
+            at = pd.Timestamp(saved["at"]).tz_convert(NY)
+            day = at.date().isoformat()
+            if at.hour >= 18:
+                day = adjacent_session(day, 1)
+            if (now - pd.Timedelta(days=7) <= at <= now - pd.Timedelta(minutes=15)
+                    and day == saved["day"] and is_trading_day(day)
+                    and np.isfinite(saved["last"]) and saved["last"] > 0
+                    and isinstance(saved.get("gaps", {}), dict)):
+                data["nq"] = saved
+        except Exception as error:
+            print("NQ previous snapshot unavailable:", type(error).__name__)
     try:
         from .premarket import _yf_bars
         bars = _yf_bars(["NQ=F"], "5d", "5m", True).get("NQ=F")
-        now = now if now is not None else pd.Timestamp.now(tz=NY)
         result = snapshot(bars, now) if bars is not None and not bars.empty else None
         if not result or result["gaps"]:
             try:
                 minute = _yf_bars(["NQ=F"], "5d", "1m", True).get("NQ=F")
                 if minute is not None and not minute.empty:
-                    result = snapshot(complete_bars(bars, minute), now) or result
+                    bars = complete_bars(bars, minute)
+                    candidate = snapshot(bars, now)
+                    if candidate and (not result or candidate["at"] >= result["at"]):
+                        result = candidate
             except Exception as error:
                 print("NQ minute fallback unavailable:", type(error).__name__)
+        if (result and any(result["gaps"].get(k) for k in ("overnight", "pre"))
+                and pd.Timestamp(result["at"]) >= pd.Timestamp(result["day"] + " 09:30", tz=NY)):
+            try:
+                confirm_ranges(result, bars, _yf_bars(["NQ=F"], "5d", "15m", True).get("NQ=F"))
+            except Exception as error:
+                print("NQ range check unavailable:", type(error).__name__)
         old = data.get("nq") or {}
+        if result and result["day"] == old.get("day"):
+            for key in ("overnight", "pre"):
+                if not result.get(key) and (old.get(key) or {}).get("interval") == "15m":
+                    seen = result["partial"].get(key)
+                    if seen and old[key]["low"] <= seen["low"] <= seen["high"] <= old[key]["high"]:
+                        result[key] = old[key]
+                        result["partial"].pop(key, None)
         if result and (result["at"] > old.get("at", "") or
                        (result["at"] == old.get("at") and
                         sum(result["gaps"].values()) <= sum(old.get("gaps", {}).values()))):
