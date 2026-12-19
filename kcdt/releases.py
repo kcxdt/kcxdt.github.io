@@ -18,14 +18,16 @@ PHILLY = {"Philadelphia Fed Manufacturing Index": ("General Business Activity", 
           "Philly Fed Business Conditions": ("General Business Activity", 9),
           "Philly Fed New Orders": ("New Orders", 4), "Philly Fed Prices Paid": ("Prices Paid", 4),
           "Philly Fed Employment": ("Number of Employees", 4), "Philly Fed CAPEX Index": ("Capital Expenditures", 9)}
-GROUPS = {"CFTC": [f"CFTC {name} speculative net positions" for name in COT],
+GROUPS = {"KC Fed": ["KC Fed Composite Index", "KC Fed Manufacturing Index"],
+          "CFTC": [f"CFTC {name} speculative net positions" for name in COT],
           "DOL": ["Initial Jobless Claims", "Continuing Jobless Claims", "Jobless Claims 4-Week Avg."],
           "Census": ["Building Permits", "Housing Starts"], "Philly Fed": PHILLY,
           "Fed": ["Fed's Balance Sheet", "Reserve Balances with Federal Reserve Banks"],
           "Treasury": ["4-Week Bill Auction", "8-Week Bill Auction"],
           "EIA": ["Natural Gas Storage"], "BEA": ["Current Account"]}
 OWNER = {name: key for key, names in GROUPS.items() for name in names}
-URLS = {"DOL": "https://www.dol.gov/ui/data.pdf",
+URLS = {"KC Fed": "https://www.kansascityfed.org/surveys/manufacturing-survey/",
+        "DOL": "https://www.dol.gov/ui/data.pdf",
         "Census": "https://www.census.gov/construction/nrc/current/",
         "EIA": "https://ir.eia.gov/ngs/ngs.html",
         "Fed": "https://www.federalreserve.gov/releases/h41/%Y%m%d/",
@@ -130,9 +132,35 @@ def get(url):
     return r
 
 
+def kansas(text, day):
+    # Table 2, monthly SA, not the quarterly or year-over-year diffusion indexes.
+    title = day.strftime("%b") + ". " + str(day.day) + day.strftime(", %Y")
+    if not (title in text[:300] or stamp(day) in text[:300]):
+        return {}
+    marker = day.strftime("%b'%y") + " Versus a Month Ago (seasonally adjusted)"
+    if marker not in text or "Historical Manufacturing Survey Indexes" not in text:
+        return {}
+    series = text.split(marker, 1)[1]
+    m = re.match(r" Composite Index((?: -?\d+){13}) Production((?: -?\d+){13}) Volume of shipments", series)
+    if not m:
+        return {}
+    return {(name, None): (m[i].split()[-1], month(day))
+            for i, name in enumerate(GROUPS["KC Fed"], start=1)}
+
+
 def read_release(key, day):
     url = day.strftime(URLS[key])
     r = get(url)
+    if key == "KC Fed":
+        from pypdf import PdfReader
+        domain = "https://www.kansascityfed.org"
+        page = next(x for x in html.fromstring(r.content).xpath("//*[@href]/@href")
+                    if re.fullmatch(r"/surveys/manufacturing-survey/[a-z0-9-]+/", x)
+                    and day.strftime("%B-%Y").lower() in x)
+        links = html.fromstring(get(domain + page).content).xpath("//*[@href]/@href")
+        path = next(x for x in links if re.fullmatch(r"/documents/\d+/" + day.strftime("%Y%b%d") + r"\.pdf", x))
+        pdf = PdfReader(io.BytesIO(get(domain + path).content))
+        return domain + path, kansas(" ".join(" ".join(p.extract_text() for p in pdf.pages[:10]).split()), day)
     if key == "DOL":
         from pypdf import PdfReader
         return url, claims(" ".join(PdfReader(io.BytesIO(r.content)).pages[0].extract_text().split()), day)
@@ -187,7 +215,8 @@ def supplement(rows, now, previous=()):
                 if not observation:
                     continue
                 value, ref = observation
-                if ref and key not in ("CFTC", "DOL") and ref != row.get("ref"):
+                if ref and key not in ("CFTC", "DOL") and ref != row.get("ref") and not (
+                        key == "KC Fed" and not row.get("ref")):
                     continue
                 row.update(a=value, official=key, src=url, checkedAt=now.astimezone(timezone.utc).isoformat())
                 if ref:

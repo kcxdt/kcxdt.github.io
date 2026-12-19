@@ -3494,7 +3494,7 @@ let econAll=false, newsCat='all';
 function econSources(rows=D.econ||[]){
   const events=rows.filter(e=>!e.hol);
   return [events.some(e=>e.official==='BLS')&&'bls',events.some(e=>e.schedule==='BEA'||e.official==='BEA')&&'bea',
-    ...['DOL','Fed','Census','Philly Fed','Treasury','EIA','CFTC'].filter(k=>events.some(e=>e.official===k)),
+    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC'].filter(k=>events.some(e=>e.official===k)),
     events.some(e=>!e.scheduleOnly)&&'nasdaq',events.some(e=>e.labelCheck)&&'forex'].filter(Boolean);
 }
 function econStamp(){
@@ -4626,6 +4626,7 @@ const sourceLinks = {
   amd:['AMD','https://ir.amd.com/news-events/press-releases'],
   DOL:['DOL','https://www.dol.gov/ui/data.pdf'],
   Census:['Census','https://www.census.gov/construction/nrc/current/'],
+  'KC Fed':['KC Fed','https://www.kansascityfed.org/surveys/manufacturing-survey/'],
   'Philly Fed':['Philly Fed','https://www.philadelphiafed.org/surveys-and-data/regional-economic-analysis'],
   CFTC:['CFTC','https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm'],
   EIA:['EIA','https://ir.eia.gov/ngs/ngs.html'],
@@ -4735,7 +4736,7 @@ async function refreshNq(){
 $('nq-refresh').onclick=refreshNq;
 function nqLevels(){
   const n=D.nq;
-  const range=key=>n[key]?f(n[key].high)+' / '+f(n[key].low):n.gaps?.[key]?'欠 '+n.gaps[key]+' 支線':'未有完整線';
+  const range=key=>n[key]?f(n[key].high)+' / '+f(n[key].low)+(n[key].interval==='15m'?'（15 分鐘線）':''):n.gaps?.[key]?'欠 '+n.gaps[key]+' 支線':'未有完整線';
   $('nq-levels').innerHTML=n?`<p>美東交易日 ${esc(n.day)} · 截至香港 ${hkFmt(n.at)} · ${Math.max(0,Math.floor((Date.now()-Date.parse(n.at))/60000))} 分鐘前 ${Date.now()-Date.parse(n.at)>3600000?'· 舊快照':''}</p>
     <div class="stats">${[stat('NQ=F · 延遲快照',f(n.last)),stat('隔夜高 / 低',range('overnight')),
       stat('盤前高 / 低',range('pre')),stat('全段 VWAP',n.gaps?.today?'欠 '+n.gaps.today+' 支線':f(n.today?.vwap)),

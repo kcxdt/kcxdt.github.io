@@ -306,18 +306,21 @@ OFFER_FORMS = {"S-1", "F-1", "S-1/A", "F-1/A", "424B4"}
 
 def offering_index(text, day):
     """Keep the filing separate from the calendar. A form does not establish an IPO."""
-    if "CIK|Company Name|Form Type|Date Filed|Filename" not in text:
-        raise ValueError("not a master index")
     records = []
+    valid = False
     for line in text.splitlines():
-        fields = line.split("|")
+        fields = [s.strip() for s in line.split("|")]
         if len(fields) != 5:
             continue
         cik, name, form, filed, path = fields
         match = re.fullmatch(r"edgar/data/([0-9]+)/([0-9]{10}-[0-9]{2}-[0-9]{6})[.]txt", path)
-        if (filed == day and form in OFFER_FORMS and name.strip() and cik.isdigit()
-                and match and int(match[1]) == int(cik)):
-            records.append(dict(cik=int(cik), n=name.strip(), form=form, filed=filed, acc=match[2]))
+        if not (match and cik.isdigit() and int(match[1]) == int(cik) and name):
+            continue
+        valid = True
+        if filed in (day, day.replace("-", "")) and form in OFFER_FORMS:
+            records.append(dict(cik=int(cik), n=name, form=form, filed=day, acc=match[2]))
+    if not valid:
+        raise ValueError("no valid SEC index records")
     return records
 
 

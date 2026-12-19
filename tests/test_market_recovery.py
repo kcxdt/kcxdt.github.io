@@ -176,3 +176,35 @@ def test_ifrs_no_cross_currency_or_basic_eps():
     assert sec._complete(get()) and get()["eps"]["ordinary"]
     concepts["Revenue"] = {"units": {"EUR": entries}}
     assert not sec._complete(get())
+
+
+def test_coarser_bars_only_verify_closed_ranges():
+    now = pd.Timestamp("2026-12-19 10:00", tz=NY)
+    bars = candles()
+    coarse = bars.resample("15min").last()
+    fine = bars.drop(pd.Timestamp("2026-12-18 00:00", tz=NY))
+    snap = nq.snapshot(fine, now)
+    assert snap["overnight"] is None
+    nq.confirm_ranges(snap, fine, coarse.drop(pd.Timestamp("2026-12-18 00:00", tz=NY)))
+    assert snap["overnight"] is None
+    nq.confirm_ranges(snap, fine, coarse.assign(High=101.))
+    assert snap["overnight"] is None
+    nq.confirm_ranges(snap, fine, coarse)
+    assert snap["overnight"] == {"interval": "15m", "high": 102., "low": 99.}
+    assert snap["today"] is None and snap["gaps"]["today"] == 1
+    assert "overnight" not in snap["partial"]
+
+
+def test_kansas_monthly_table_and_date():
+    text = ("Dec. 17, 2026 Historical Manufacturing Survey Indexes Nov'26 Dec'26 "
+            "Versus a Month Ago (seasonally adjusted) Composite Index" + " 0"*12 + " 14 Production"
+            + " 0"*12 + " 20 Volume of shipments")
+    assert not releases.kansas(text, date(2026, 11, 17))
+    assert releases.kansas(text, date(2026, 12, 17)) == {
+        ("KC Fed Composite Index", None): ("14", "2026 年 12 月"),
+        ("KC Fed Manufacturing Index", None): ("20", "2026 年 12 月")}
+
+
+def test_daily_master_index_uses_compact_date():
+    rows = ed.offering_index("123| Example |F-1|20261218|edgar/data/123/0000000123-26-000001.txt", "2026-12-18")
+    assert rows[0]["filed"] == "2026-12-18" and rows[0]["n"] == "Example"

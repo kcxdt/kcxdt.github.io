@@ -39,6 +39,7 @@ def check():
     assert (site.OUT / "index.html").is_file() and (site.OUT / "stocks.js").is_file()
     from collections import Counter
     print("Verified NQ", (new.get("nq") or {}).get("day"), (new.get("nq") or {}).get("gaps"))
+    print("Verified NQ range", (new.get("nq") or {}).get("overnight"))
     print("Verified actuals", Counter(r.get("official") for r in new["econ"] if r.get("a")))
     print("Verified outstanding", [r["e"] for r in new["econ"] if r.get("d") in
                                    ("2026-12-17", "2026-12-18") and not r.get("a")])

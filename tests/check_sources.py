@@ -48,6 +48,11 @@ if __name__ == "__main__":
     forms = ed.offerings(folder, date.fromisoformat(today), seconds=18)
     print("Verified offering index", len(forms), sorted({r["form"] for r in forms}))
     assert all(r["filed"] <= today and "expected" not in r for r in forms)
+    if not forms:
+        index = ed.get("https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/master.20261217.idx")
+        data = index.content.decode("latin1")
+        print("Index validation", [s[:160] for s in data.splitlines() if "|" in s][:2])
+        assert ed.offering_index(data, "2026-12-17")
     quotes = fetch._quotes(["NVDA", "AAPL"], timeout=7)
     if quotes.get("NVDA", {}).get("regularMarketTime"):
         q = quotes["NVDA"]

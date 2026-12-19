@@ -86,6 +86,35 @@ def complete_bars(bars, minute):
     return pd.concat([main, five[~five.index.isin(main.index)]]).sort_index()
 
 
+def confirm_ranges(result, bars, coarse):
+    """A continuous 15m series can verify completed high/low windows only."""
+    if coarse is None or coarse.empty:
+        return
+    fine = valid_bars(bars.tz_convert(NY))
+    coarse = valid_bars(coarse.tz_convert(NY))
+    at = pd.Timestamp(result["at"]).tz_convert(NY)
+    opening = pd.Timestamp(result["day"] + " 09:30", tz=NY)
+    if at < opening:
+        return
+    for key, hours in (("overnight", 15.5), ("pre", 5.5)):
+        if not result["gaps"].get(key):
+            continue
+        start = opening - pd.Timedelta(hours=hours)
+        idx = pd.date_range(start, opening, freq="15min", inclusive="left")
+        group = coarse[coarse.index.isin(idx)].sort_index()
+        if not group.index.equals(idx):
+            continue
+        seen = fine[(fine.index >= start) & (fine.index < opening)]
+        if seen.empty:
+            continue
+        aligned = group.loc[seen.index.floor("15min")]
+        if (seen.High.to_numpy() > aligned.High.to_numpy()).any() or (
+                seen.Low.to_numpy() < aligned.Low.to_numpy()).any():
+            continue
+        result[key] = dict(high=float(group.High.max()), low=float(group.Low.min()), interval="15m")
+        result["partial"].pop(key, None)
+
+
 def update(data, now=None, *, previous_url=None):
     now = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz=NY)).tz_convert(NY)
     if previous_url and not data.get("nq"):
@@ -113,12 +142,26 @@ def update(data, now=None, *, previous_url=None):
             try:
                 minute = _yf_bars(["NQ=F"], "5d", "1m", True).get("NQ=F")
                 if minute is not None and not minute.empty:
-                    candidate = snapshot(complete_bars(bars, minute), now)
+                    bars = complete_bars(bars, minute)
+                    candidate = snapshot(bars, now)
                     if candidate and (not result or candidate["at"] >= result["at"]):
                         result = candidate
             except Exception as error:
                 print("NQ minute fallback unavailable:", type(error).__name__)
+        if (result and any(result["gaps"].get(k) for k in ("overnight", "pre"))
+                and pd.Timestamp(result["at"]) >= pd.Timestamp(result["day"] + " 09:30", tz=NY)):
+            try:
+                confirm_ranges(result, bars, _yf_bars(["NQ=F"], "5d", "15m", True).get("NQ=F"))
+            except Exception as error:
+                print("NQ range check unavailable:", type(error).__name__)
         old = data.get("nq") or {}
+        if result and result["day"] == old.get("day"):
+            for key in ("overnight", "pre"):
+                if not result.get(key) and (old.get(key) or {}).get("interval") == "15m":
+                    seen = result["partial"].get(key)
+                    if seen and old[key]["low"] <= seen["low"] <= seen["high"] <= old[key]["high"]:
+                        result[key] = old[key]
+                        result["partial"].pop(key, None)
         if result and (result["at"] > old.get("at", "") or
                        (result["at"] == old.get("at") and
                         sum(result["gaps"].values()) <= sum(old.get("gaps", {}).values()))):
