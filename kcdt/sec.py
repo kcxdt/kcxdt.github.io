@@ -23,6 +23,10 @@ METRICS = {
 # Consolidated GAAP quarterly rows in the issuer releases, in USD millions
 # except diluted EPS. The event and both period ends are explicit.
 ISSUER_QUARTERS = {
+    ("DRI", "2026-12-18"): ("2026-11-29", "2025-11-23", (3287.3, 3102.1), (2.21, 2.03),
+        "https://www.sec.gov/Archives/edgar/data/940944/000094094426000079/exhibit991-q2fy27.htm"),
+    ("WGO", "2026-12-18"): ("2026-11-28", "2025-11-29", (633.1, 702.7), (-0.22, 0.19),
+        "https://www.sec.gov/Archives/edgar/data/107687/000162828026080245/exh991earningsrelease-q120.htm"),
     ("META", "2026-10-21"): ("2026-09-30", "2025-09-30", (64601, 51242), (3.83, 1.05),
         "https://www.sec.gov/Archives/edgar/data/1326801/000162828026066773/meta-20260930.htm"),
     ("BBY", "2026-11-24"): ("2026-10-31", "2025-11-01", (10236, 9672), (1.66, 0.66),
@@ -124,9 +128,9 @@ def extract(payload, report, asof):
     for metric, (unit, tags) in METRICS.items():
         candidates = []
         inputs = [(facts.get(tag, {}), None) for tag in tags]
-        if metric == "revenue":
-            ifrs = payload.get("facts", {}).get("ifrs-full", {})
-            inputs.append((ifrs.get("Revenue", {}), {"6-K", "6-K/A", "20-F", "20-F/A", "40-F", "40-F/A"}))
+        ifrs = payload.get("facts", {}).get("ifrs-full", {})
+        tag = "Revenue" if metric == "revenue" else "DilutedEarningsLossPerShare"
+        inputs.append((ifrs.get(tag, {}), {"6-K", "6-K/A", "20-F", "20-F/A", "40-F", "40-F/A"}))
         for concept, forms in inputs:
             units = concept.get("units", {})
             entries = units.get(unit, [])
@@ -136,7 +140,10 @@ def extract(payload, report, asof):
             if series:
                 accession = series.pop("accession")
                 series["url"] = f"https://www.sec.gov/Archives/edgar/data/{int(payload['cik'])}/{accession.replace('-', '')}/{accession}-index.htm"
-                candidates.append(series)
+                if metric == "eps" and forms:
+                    series["ordinary"] = True
+                if not series.get("ordinary") or _dated_pair(series):
+                    candidates.append(series)
             if metric == "revenue" and forms:
                 for currency, local in units.items():
                     if currency == "USD" or len(currency) != 3 or not currency.isalpha():
@@ -156,10 +163,15 @@ def annual_revenue(payload, asof):
     """A comparable pair of full fiscal years, in the same unit and concept."""
     candidates = []
     facts = payload.get("facts", {}).get("us-gaap", {})
-    for tag in METRICS["revenue"][1]:
+    groups = [(facts.get(tag, {}).get("units", {}).get("USD", []), {"10-K", "10-K/A"})
+              for tag in METRICS["revenue"][1]]
+    foreign = payload.get("facts", {}).get("ifrs-full", {}).get("Revenue", {}).get("units", {})
+    groups.extend((entries, {"20-F", "20-F/A", "40-F", "40-F/A"}) for code, entries in foreign.items()
+                  if len(code) == 3 and code.isalpha() and code.isupper())
+    for entries, forms in groups:
         years = {}
-        for item in facts.get(tag, {}).get("units", {}).get("USD", []):
-            if item.get("form") not in {"10-K", "10-K/A"}:
+        for item in entries:
+            if item.get("form") not in forms:
                 continue
             try:
                 end = date.fromisoformat(item["end"])
@@ -187,6 +199,7 @@ def unmatched_reason(payload, report, asof):
     selected = [(facts.get("us-gaap", {}).get(tag, {}), unit)
                 for unit, tags in METRICS.values() for tag in tags]
     selected.append((facts.get("ifrs-full", {}).get("Revenue", {}), "USD"))
+    selected.append((facts.get("ifrs-full", {}).get("DilutedEarningsLossPerShare", {}), "USD/shares"))
     items = [item for concept, unit in selected for item in concept.get("units", {}).get(unit, [])
              if item.get("filed", "9999") <= asof]
     if not payload.get("facts"):
@@ -243,7 +256,8 @@ def _complete(metrics):
     for k in METRICS:
         if not _comparable_pair(metrics.get(k) or {}):
             return False
-    return (metrics["eps"]["end"] == metrics["revenue"]["end"]
+    return (metrics["eps"].get("currency", "USD") == metrics["revenue"].get("currency", "USD")
+            and metrics["eps"]["end"] == metrics["revenue"]["end"]
             and metrics["eps"]["periods"][4] == metrics["revenue"]["periods"][4])
 
 
@@ -293,7 +307,13 @@ def apply(row, metrics):
             if vals[0] is not None and (vals[0] < 0 or (vals[4] or 0) <= 0):
                 preserved.pop("g3e", None)
                 preserved.pop("g3eb", None)
-            if row.get("eqv") and same_period and vals[4] is not None and row["eqv"] != [round(vals[0], 2), round(vals[4], 2)]:
+            if m and m.get("ordinary"):
+                row["epsOrdinary"] = True
+                for field in ("eqa", "g3e", "g3eb", "eps3"):
+                    preserved.pop(field, None)
+            else:
+                row.pop("epsOrdinary", None)
+            if row.get("eqv") and same_period and not row.get("epsOrdinary") and vals[4] is not None and row["eqv"] != [round(vals[0], 2), round(vals[4], 2)]:
                 row["epsDifference"] = row["eqv"]
             row.pop("eqd", None)
             row.pop("epsPeriods", None)
@@ -382,7 +402,13 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
     order = fresh + conflicts[:conflict_slots] + retries + conflicts[conflict_slots:]
     # Never take slots from newly reported firms. Rotate the remaining budget
     # across the rest of the universe; cached results apply even at zero budget.
-    regular.sort(key=lambda r: (queue_order(r)[:2], not r.get("ndx"), bool(r.get("eqv")), r.get("sq") is not None))
+    def verification_order(r):
+        seen, last, *_ = queue_order(r)
+        # Reserve priority for missing annual or quarterly inputs, but rotate
+        # older attempts ahead of equally incomplete names.
+        missing = not r.get("eqv") or r.get("sq") is None or r.get("sa") is None
+        return seen, not missing, last, not r.get("ndx"), r["s"]
+    regular.sort(key=verification_order)
     regular_symbols = {r["s"] for r in regular}
     order += complete_rows + regular
     failures = 0
@@ -395,6 +421,8 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
         cached = entry.get("metrics", {})
         complete = _complete(cached)
         retry = 7*86400 if complete or ticker in regular_symbols else 43200
+        if ticker in regular_symbols and not complete and not row.get("eqv"):
+            retry = 3*86400
         if not unavailable and calls < max_calls and time.monotonic() < deadline and now - entry.get("checked", 0) >= retry:
             try:
                 if now-directory.get("checked", 0) >= 7*86400:
@@ -410,6 +438,15 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                     payload = get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010}.json")
                     if int(payload["cik"]) == int(cik):
                         result = extract(payload, report, asof)
+                        # The vendor sometimes posts an earnings *estimate* after
+                        # the SEC filing. Only accept an exact, independently dated
+                        # statement pair for a known non-stale quarter in this case.
+                        end = row.get("qend")
+                        if not row.get("fst") and end and end < report and not _complete(result):
+                            same = extract(payload, end, asof)
+                            if _complete(same) and same["eps"]["end"] == end and not any(
+                                    m["end"] > end for m in result.values()):
+                                result = same
                         annual = annual_revenue(payload, asof) or annual
                         reason = "noQuarter" if result else unmatched_reason(payload, report, asof)
                         if row.get("fst"):
@@ -420,7 +457,10 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
                         reason = "identity"
                 saved = dict(entry.get("metrics", {}))
                 for key, series in result.items():
-                    if series["end"] >= saved.get(key, {}).get("end", ""):
+                    prior = saved.get(key, {})
+                    if series["end"] == prior.get("end") and _dated_pair(prior) and not _dated_pair(series):
+                        continue
+                    if series["end"] >= prior.get("end", ""):
                         saved[key] = series
                 entry = cache[ticker] = dict(checked=now, asof=asof, report=report, metrics=saved, reason=reason, annual=annual)
                 failures = 0

@@ -3326,7 +3326,7 @@ function pageChecks(late, past, pmc){
   const same=h.n50!=null&&Math.abs(v-h.n50)<=0.051;
   add(same?0:2, `Nasdaq-100 企 50 日線上：市場重點 ${v.toFixed(1)}%、市場寬度 ${(b.a50/b.n*100).toFixed(1)}%（${b.a50}／${b.n}）、50 日線走勢圖最後一點 ${h.n50}%`+(same?'，一致':'，唔一致'));
   const c1=ck('late'); if(c1) add(c1.n===late?0:2, `出咗業績但基本面未更新：狀態表 ${late} 隻、選股器標「業績後待更新」${S.filter(fStale).length} 隻、檢查 ${c1.n} 隻`+(c1.n===late?'，一致':'，唔一致'));
-  const c2=ck('past'); if(c2) add(c2.n===past?0:2, `預計業績日已過但未確認：狀態表 ${past} 隻、檢查 ${c2.n} 隻（都係計到 ${D.asof}）`+(c2.n===past?'，一致':'，唔一致'));
+  const c2=ck('past'), closed=S.filter(pastDue).length; if(c2) add(c2.n===closed?0:2, `預計業績日已過但未確認：收市快照 ${closed} 隻、檢查 ${c2.n} 隻（${D.asof}）· 現時待核實 ${past} 隻`+(c2.n===closed?'，一致':'，唔一致'));
   add(FCOV[0]===(D.fcov||FCOV)[0]&&FCOV[1]===(D.fcov||FCOV)[1]?0:2, `基本面數目：選股器同狀態表都係 ${nfmt(FCOV[0])}／${nfmt(FCOV[1])} 隻`);
   if(pmc) add(pmc.ok?0:1, `盤前需知：最新報告 ${pmc.last||'未有'}，`+(pmc.ok?'係應有嘅最新一份':`應該有美東 ${pmc.want} 嘅報告`));
   return out;
@@ -3343,7 +3343,7 @@ DRAW.about = () => {
   const E=econRows(), unc=E.filter(e=>e.unconf&&e.d<=wkEnd).length, uncNext=E.filter(e=>e.unconf&&e.d>wkEnd).length, late=E.filter(e=>e.state==='late').length;
   const closeIssues=[['缺當日收市',S.filter(s=>s.fill)],['缺前收',S.filter(s=>s.prevMissing)],['來源報成交量 0，待核實',S.filter(s=>!s.fill&&s.vol===0)]]
     .filter(([,items])=>items.length).map(([label,items])=>spill(1,`${items.length} 隻${label}`)+
-      `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
+      `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · ${esc(s.closeReason||'缺當日報價')} · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
   const sec=D.secStatus;
   const quarterGaps={mismatch:['EPS 季度不符',s=>epsIssue(s)==='EPS 季度不符'],undated:['EPS 比較季度待核實',s=>epsIssue(s)==='EPS 季度待核實'],missing:['缺 EPS 同期數字',s=>!s.eqv]};
   const missingField=(s,k)=>quarterGaps[k]?quarterGaps[k][1](s):s[k]==null;
@@ -3354,9 +3354,9 @@ DRAW.about = () => {
   const secProgress=sec?.remaining!=null ? `<div class="small">上次 SEC 核對 ${sec.pending} 隻待補 → 已齊 ${sec.complete} 隻 → 當時餘 ${sec.remaining} 隻（其中 ${sec.partial} 隻部分齊）<br>該輪 SEC 公司財報查詢：${sec.checked} 次</div>` : '';
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
-    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`, stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
+    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
     ['營收／EPS（基本面）',D.edgarDirectory?'SEC EDGAR、Yahoo Finance':D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`目前 ${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
-    ['業績日','Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:spill(0,'正常')],
+    ['業績日','SEC EDGAR、Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:spill(0,'正常')],
     ['美國經濟數據',econSources().map(k=>sourceLinks[k][0]).join('、')||'待核實',econStamp(),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc||D.econ_retained?spill(1,[D.econ_retained&&`沿用 ${D.econ_retained} 項`,late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞',newsSources().map(k=>newsProviders[k]).join('、'),hkFmt(D.news_t),`${(D.news||[]).length} 條`, newsState()?spill(D.news?.length?1:2,newsState()):spill(0,'正常')],
     ['盤前需知','Yahoo Finance（延遲報價）、US Treasury、Nasdaq','<span id="ab-pm-t">讀取中…</span>','美股交易日紐約時間約 05:50 整理一次 · <span id="ab-pm">讀取中…</span>','<span id="ab-pm-st"></span>'],
@@ -3383,7 +3383,7 @@ DRAW.about = () => {
   const missing=S.filter(s=>s.fill);
   const blanks=S.filter(s=>s.fts && [s.mcap,s.ind,s.beta].every(v=>v==null));
   $('ab-repairs').innerHTML=[['缺收市價',missing],['基本面欄位全空',blanks]].filter(([,rows])=>rows.length).map(([label,rows])=>
-    `<details class="panel"><summary>${label} · ${rows.length} 隻</summary><ul>${rows.map(s=>`<li>${tk(s)} · ${label==='缺收市價'?`${s.listingReview?'交易所名冊未見代號，待核對停牌或轉碼':s.volumeUnconfirmed?'Nasdaq 未提供正成交量，保留上次報價':'缺 '+D.asof+' 報價'} · 上次有價 ${s.pxd||'未有'} · 下次收市更新再查`:`最後嘗試 ${s.fattempt?hkFmt(new Date(s.fattempt*1000).toISOString()):'未有記錄'} · 連續失敗 ${s.ffails??'未有記錄'} · 下次按更新配額重試`}</li>`).join('')}</ul></details>`).join('');
+    `<details class="panel"><summary>${label} · ${rows.length} 隻</summary><ul>${rows.map(s=>`<li>${tk(s)} · ${label==='缺收市價'?`${esc(s.closeReason||'缺 '+D.asof+' 報價')} · 上次有價 ${s.pxd||'未有'} · 下次收市更新再查`:`最後嘗試 ${s.fattempt?hkFmt(new Date(s.fattempt*1000).toISOString()):'未有記錄'} · 連續失敗 ${s.ffails??'未有記錄'} · 下次按更新配額重試`}</li>`).join('')}</ul></details>`).join('');
   $('ab-repairs').insertAdjacentHTML('beforeend', Object.keys(D.special||{}).map(t=>`<p class="small">${tk({s:t})} · ${esc(D.special[t].label)}</p>`).join(''));
   drawChecks(null);
   // 基本面待更新名單: your watchlist first, then stocks passing KC's conditions, then the most recent reports;
@@ -3493,7 +3493,8 @@ const econZh=n=>{for(const [re,z] of ECON_ZH) if(re.test(n)) return z;
 let econAll=false, newsCat='all';
 function econSources(rows=D.econ||[]){
   const events=rows.filter(e=>!e.hol);
-  return [events.some(e=>e.official==='BLS')&&'bls',events.some(e=>e.schedule==='BEA')&&'bea',
+  return [events.some(e=>e.official==='BLS')&&'bls',events.some(e=>e.schedule==='BEA'||e.official==='BEA')&&'bea',
+    ...['DOL','Fed','Census','Philly Fed','Treasury','EIA','CFTC'].filter(k=>events.some(e=>e.official===k)),
     events.some(e=>!e.scheduleOnly)&&'nasdaq',events.some(e=>e.labelCheck)&&'forex'].filter(Boolean);
 }
 function econStamp(){
@@ -3544,7 +3545,7 @@ function drawEcon(){
   const card=d=>{const dd=new Date(d+'T12:00:00');
     return `<div class="panel tablewrap" style="padding:10px 12px"${d===today?' id="econ-today"':''}><h3 style="margin-bottom:6px"><span class="num">${d.slice(5)}</span> <span class="muted small">星期${WD[dd.getDay()]}${d===today?' · 今日':''}</span></h3><table><thead><tr><th>時間</th><th>數據</th><th>狀態</th><th class="r">實際</th><th class="r">預期</th><th class="r">前值</th></tr></thead><tbody>${days[d].sort((a,b)=>(!!b.hol-!!a.hol)||(a.t||0)-(b.t||0)).map(e=>{const z=e.hol?holName(e):econZh(e.e||''), [st,sc]=ESTATE[e.state];
       return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${e.schedule==='BEA'?' <small class="muted">BEA 時間</small>':''}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
-      <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${esc(e.a||'—')}</b>${e.official==='BLS'?' <small class="muted">BLS</small>':''}</td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
+      <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${esc(e.a||'—')}</b>${e.official?' <small class="muted">'+esc(e.official)+'</small>':''}</td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
   const ks=Object.keys(days).sort(), past=ks.filter(d=>d<today), rest=ks.filter(d=>d>=today);
   $('econ').innerHTML = (past.length?`<details class="panel" style="padding:10px 12px"><summary class="small" style="cursor:pointer">之前 ${past.length} 日嘅數據</summary><div style="display:grid;gap:12px;margin-top:10px">${past.map(card).join('')}</div></details>`:'')
     + rest.map(card).join('') || `<div class="panel muted">${(D.econ||[]).length?'呢兩個星期冇重要數據，撳「全部」睇晒。':'今次拎唔到經濟數據。'}</div>`;
@@ -4388,7 +4389,7 @@ function showStock(t, from){
   drawPeers(s); livePaint(); liveSoon();
   $('s-pxlab').textContent=s.fill?`最後核實收市 · ${s.pxd||'日期待核實'}（美東）`:`上個交易日收市 · ${D.asof.slice(5)}（美東）`; $('s-px').textContent=f(s.c); $('s-chg').innerHTML=`<span class="${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</span> <span class="muted small">${s.prevMissing?'上個交易日缺收市價':'對再上一日收市'}</span>`;
   const tags=[s.ndx?'Nasdaq-100':null, passKC(s)?'符合 KC 條件':null, s.nh?'今日創 52 週新高':null, s.nl?'今日創 52 週新低':null, s.mvp===3?'MVP 3/3':null, eNext(s)?`下次業績 ${edtxt(s)}`:null, s.secQuarter?secSummary(s):fStale(s)?`<span title="${s.erep} 出咗業績，數據仲係截至 ${s.qend||'?'} 嗰季，最後成功擷取 ${s.fts}" style="color:var(--warm)">業績後待更新：營收／EPS 仲係上一季</span>`:epsIssue(s)||null,
-    s.listingReview?'交易所名冊未見代號 · 停牌或轉碼待查':null,
+    s.closeReason?esc(s.closeReason):s.listingReview?'交易所名冊未見代號 · 停牌或轉碼待查':null,
     s.fill?`<span title="今日升跌、成交量同新高新低唔計呢隻">冇 ${D.asof} 報價，用 ${s.pxd||'之前'} 收市價補</span>`:null].filter(Boolean);
   if(s.reportSource) tags.push(`<a href="${esc(s.reportSource)}" target="_blank" rel="noopener">公司已公布業績 ↗</a>`);
   if(s.scheduleSource) tags.push(`<a href="${esc(s.scheduleSource)}" target="_blank" rel="noopener">公司業績日公告 ↗</a>`);
@@ -4403,11 +4404,11 @@ function showStock(t, from){
     stat('距 50 日線', `<span class="${cls(s.d50)}">${sgn(s.d50)}%</span>`), stat('距 200 日線', `<span class="${cls(s.d200)}">${sgn(s.d200)}%</span>`),
     stat('1 個月', `<span class="${cls(s.r21)}">${sgn(s.r21)}%</span>`), stat('3 個月', `<span class="${cls(s.r63)}">${sgn(s.r63)}%</span>`),
     stat('6 個月', `<span class="${cls(s.r126)}">${sgn(s.r126)}%</span>`), stat('1 年', `<span class="${cls(s.r252)}">${sgn(s.r252)}%</span>`),
-    stat('成交量 / 50 日平均', `${s.vol===0?'0（待核實）':kvol(s.vol)} / ${kvol(s.av)}`), stat('市值', s.mcap!=null?f(s.mcap*10,0)+' 億美元':'—'),
+    stat('成交量 / 50 日平均', `${s.vol===0?'0（待核實）':kvol(s.vol)+(s.volumeProvisional?'（初值）':'')} / ${kvol(s.av)}`), stat('市值', s.mcap!=null?f(s.mcap*10,0)+' 億美元':'—'),
     stat('P/E（往績 / 預測）', `${s.pe!=null?f(s.pe,1):'—'} / ${s.fpe!=null?f(s.fpe,1):'—'}`), stat('Beta', f(s.beta,2)+(s.betaDays?`<br><small>本站計算 · 標普 500 · 近一年 ${s.betaDays} 個同步日回報</small>`:'')),
     stat('營收增長（季，按年）', s.sq!=null?sgn(s.sq)+'%':'—'),
     stat('EPS 增長（季，按年，GAAP）', epsTxt(s)==null?'—':`<span class="${epsSign(s)?(['轉盈','虧損收窄'].includes(epsSign(s))?'up':'down'):cls(s.eq)}">${epsTxt(s)}${epsSign(s)?'':'%'}</span>${warnMark(s)}`
-      +(s.eqv?`<br><span class="muted small">EPS ${f(s.eqv[0])} 對 ${f(s.eqv[1])} · ${s.eqd?`${s.eqd[0]} 季對 ${s.eqd[1]} 季`:'比較季度待核實'}</span>`:'')
+      +(s.eqv?`<br><span class="muted small">EPS ${s.epsOrdinary?"（IFRS 普通股，每股美元，非 ADR）":""}${f(s.eqv[0])} 對 ${f(s.eqv[1])} · ${s.eqd?`${s.eqd[0]} 季對 ${s.eqd[1]} 季`:'比較季度待核實'}</span>`:'')
       +(s.ew?`<br><span class="small warntxt">⚠ ${ewTitle(s)}</span>`:''), s.ew||s.eqv?'wide':''),
     stat('EPS 增長（經調整）', s.eqa!=null?`<span class="${cls(s.eqa)}">${sgn(s.eqa)}%</span><br><span class="muted small">公司公布、分析師比較用嘅 EPS</span>`:'—'),
     stat('淨利潤增長（季，按年）', s.ni!=null?`<span class="${cls(s.ni)}">${sgn(s.ni)}%</span>`:'—'),
@@ -4565,16 +4566,20 @@ setInterval(()=>{if(!$('v-nq').hidden)checkVersion()},60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion() });
 
 // ---------- stock rows arrive (stocks.js sets window.KCDT_STOCKS = {asof, k: [keys], r: [[values]]}) ----------
+let stockAttempts=0, stockRetry=null;
 function stocksReady(){
   const P=window.KCDT_STOCKS; if(READY || !P) return;
-  if(P.asof!==D.asof || P.built!==(D.built??null) || !P.directory){  // page and stock file from different builds (one of them cached): load both again, once
-    let again=false; try{ again=!sessionStorage.getItem('kcdt.rl'); sessionStorage.setItem('kcdt.rl','1') }catch(e){}
-    if(again){ location.reload(); return }
+  const i=Array.isArray(P.k)?P.k.indexOf('s'):-1;
+  if(P.asof!==D.asof || P.built!==(D.built??null) || !P.directory || i<0 ||
+     !Array.isArray(P.r) || !P.r.length || !P.r.every(r=>Array.isArray(r)&&typeof r[i]==='string'&&r[i]) ||
+     new Set(P.r.map(r=>r[i])).size!==P.r.length){
+    window.KCDT_STOCKS=null;
     stocksFailed(); return;
-  } else { try{ sessionStorage.removeItem('kcdt.rl') }catch(e){} }
+  }
+  clearTimeout(stockRetry); stockRetry=null;
   Object.assign(D,P.directory); ETFBY=null; searchCatalog=null;
   for(const row of P.r){ const s={}; for(let i=0;i<row.length;i++) if(row[i]!==null) s[P.k[i]]=row[i]; S.push(s); BY[s.s]=s }
-  READY=true; window.KCDT_STOCKS=null;
+  READY=true; window.KCDT_STOCKS=null; $('q').disabled=false;
   FTS=S.map(s=>s.fts).filter(Boolean).sort(); fNew=FTS[FTS.length-1];
   if(!D.fcov) FCOV=[S.filter(s=>s.fts).length, S.filter(s=>['mcap','sq','sa','inst','beta'].every(k=>s[k]!=null)).length];
   fcovTxt=`${nfmt(FCOV[0])} 隻有部分基本面資料，${nfmt(FCOV[1])} 隻齊備篩選所需資料`;
@@ -4589,9 +4594,28 @@ function stocksReady(){
   if(drawn.close) DRAW.close();
   if(drawn.overview) DRAW.overview();  // 較昨日有咩變化 adds the KC-condition and watchlist lines
 }
-function stocksFailed(){ if(READY) return;
+function stocksFailed(){
+  if(READY || stockRetry!==null) return;
+  // Retry only the versioned stock bundle. Never reload over unsaved edits.
+  if(stockAttempts<2){
+    const attempt=++stockAttempts;
+    stockRetry=setTimeout(()=>{
+      stockRetry=null;
+      if(READY) return;
+      const script=document.createElement('script');
+      script.src='stocks.js?v='+encodeURIComponent(D.built||D.asof)+'&retry='+Date.now();
+      const timeout=setTimeout(()=>{script.remove(); stocksFailed()},12000);
+      script.onload=script.onerror=()=>{
+        clearTimeout(timeout); script.remove();
+        if(!READY) stocksFailed();
+      };
+      document.head.append(script);
+    },attempt*650);
+    return;
+  }
   $('wait-msg').innerHTML='<b>股票數據載入唔到。</b>可能係網絡問題，<a href="javascript:location.reload()">重新整理</a>再試。大市頁唔受影響。';
-  $('q').disabled=true; $('q').placeholder='股票數據載入唔到，請重新整理' }
+  $('q').disabled=true; $('q').placeholder='股票數據載入唔到，請重新整理';
+  $('load-version').hidden=false; $('version-state').textContent='股票版本未同步，請先儲存編輯，再重新整理。' }
 
 // Keep attribution beside the section, with the timestamp for that particular feed.
 const sourceLinks = {
@@ -4600,6 +4624,13 @@ const sourceLinks = {
   fed:['Federal Reserve','https://www.federalreserve.gov/feeds/feeds.htm'],
   nvidia:['NVIDIA','https://nvidianews.nvidia.com/'],
   amd:['AMD','https://ir.amd.com/news-events/press-releases'],
+  DOL:['DOL','https://www.dol.gov/ui/data.pdf'],
+  Census:['Census','https://www.census.gov/construction/nrc/current/'],
+  'Philly Fed':['Philly Fed','https://www.philadelphiafed.org/surveys-and-data/regional-economic-analysis'],
+  CFTC:['CFTC','https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm'],
+  EIA:['EIA','https://ir.eia.gov/ngs/ngs.html'],
+  Treasury:['TreasuryDirect','https://www.treasurydirect.gov/auctions/announcements-data-results/'],
+  Fed:['Fed H.4.1','https://www.federalreserve.gov/releases/h41/'],
   bls:['BLS','https://www.bls.gov/bls/newsrels.htm'],
   bea:['BEA','https://www.bea.gov/news/schedule/full'],
   edgar:['SEC EDGAR','https://www.sec.gov/edgar/search/'],
@@ -4654,7 +4685,14 @@ DRAW.ipo=()=>{
     (r.edgar||r.issuerCik)&&r.form&&r.filed<=today&&Date.parse(r.filed)>=cutoff)
     .sort((a,b)=>b[1].filed.localeCompare(a[1].filed));
   const notices=filings.map(([s,r])=>`<a href="https://www.sec.gov/edgar/browse/?CIK=${encodeURIComponent(r.edgar||r.issuerCik)}" target="_blank" rel="noopener noreferrer">${esc(s)} · ${esc(r.form)} · ${esc(r.filed)} ↗</a>`);
-  $('ipo-source').innerHTML=sourceLine(D.edgarDirectory||filings.length?['nasdaq','yahoo','edgar']:['nasdaq','yahoo'],closeStamp)
+  const issuers=new Set(filings.map(([,r])=>Number(r.edgar||r.issuerCik)));
+  for(const r of D.ipoFilings||[]){
+    if(issuers.has(r.cik)||r.filed>today||Date.parse(r.filed)<cutoff||!Number.isSafeInteger(r.cik)||
+       !/^[0-9]{10}-[0-9]{2}-[0-9]{6}$/.test(r.acc)) continue;
+    issuers.add(r.cik);
+    notices.push(`<a href="https://www.sec.gov/Archives/edgar/data/${r.cik}/${r.acc.replaceAll('-','')}/${r.acc}-index.htm" target="_blank" rel="noopener noreferrer">${esc(r.n)} · ${esc(r.form)} · ${esc(r.filed)} ↗</a>`);
+  }
+  $('ipo-source').innerHTML=sourceLine(D.edgarDirectory||notices.length?['nasdaq','yahoo','edgar']:['nasdaq','yahoo'],closeStamp)
     +(notices.length?`<details><summary>近期 SEC 申報（${notices.length} 隻）· 未必係首次上市，唔計入預計定價</summary>${notices.join('　')}</details>`:'');
   $('ipo-days').onchange=$('ipo-break').onchange=paintIPO;
   paintIPO();
@@ -4691,7 +4729,7 @@ async function refreshNq(){
     const changed=acceptNq(feed.nq);
     state.textContent=(changed?'已更新':'暫未有更新快照')+' · 只讀取網站已發布嘅資料';
     if(feed.built>D.built){ $('load-version').hidden=false; $('version-state').textContent='有新收市資料，請先儲存編輯。' }
-  }catch{ state.textContent='未能核對，請稍後重試。原有快照已保留。' }
+  }catch{ state.textContent='未能核對，請稍後重試。'+(D.nq?'原有快照已保留。':'未有可用快照。') }
   finally{button.disabled=false}
 }
 $('nq-refresh').onclick=refreshNq;

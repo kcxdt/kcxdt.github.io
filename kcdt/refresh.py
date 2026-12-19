@@ -39,7 +39,7 @@ def collect(data):
     before = {key: data.get(key) for key in ("built", "asof", "econ_t", "econ_checked", "news_checked", "pm_t")}
     before["earn_t"] = (data.get("earn_live") or {}).get("t")
     before["nq"] = data.get("nq")
-    econ = economic_calendar(agencies=True, labels_file="cache/econ_labels.json", days_file="cache/econ_days.json",
+    econ = economic_calendar(agencies=True, releases=True, labels_file="cache/econ_labels.json", days_file="cache/econ_days.json",
                              prev=data.get("econ"))
     save_calendar(data, econ)
     update_news(data, headlines())

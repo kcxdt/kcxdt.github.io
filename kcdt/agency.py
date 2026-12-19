@@ -11,7 +11,8 @@ NY = ZoneInfo("America/New_York")
 BEA = "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics"
 BLS = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
 AGENT = {"User-Agent": "KCDT research https://github.com/kcxdt/kcxdt.github.io"}
-INDEX = {"cpi": ("CUSR0000SA0", "CUUR0000SA0"),
+INDEX = {"import price index": ("EIUIR", "EIUIR"), "export price index": ("EIUIQ", "EIUIQ"),
+         "cpi": ("CUSR0000SA0", "CUUR0000SA0"),
          "core cpi": ("CUSR0000SA0L1E", "CUUR0000SA0L1E"),
          "ppi": ("WPSFD4", "WPUFD4"), "core ppi": ("WPSFD49104", "WPUFD49104")}
 JOBS = {"nonfarm payrolls", "non-farm payrolls", "nonfarm payrolls change"}

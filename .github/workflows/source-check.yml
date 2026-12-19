@@ -1,7 +1,7 @@
 name: Independent public source checks
 on:
   push:
-    branches: [codex/official-sources, codex/data-reliability]
+    branches: [codex/official-sources, codex/data-reliability, codex/market-data-recovery]
   workflow_dispatch:
 
 permissions:

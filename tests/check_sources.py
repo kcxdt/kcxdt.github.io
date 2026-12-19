@@ -34,3 +34,27 @@ if __name__ == "__main__":
     for code, lag in (("CUSR0000SA0",1), ("CUUR0000SA0",12), ("CES0000000001",1), ("LNS14000000",0)):
         assert agency.actual((code, max(series[code]), lag), series)
     print("Verified BLS calculations", len(series))
+
+    from pathlib import Path
+    import os
+    from kcdt import fetch
+    import pandas as pd
+    for symbol, cik in [("DRI", 940944), ("WGO", 107687)]:
+        doc = ed.get(f"{ed.EDGAR}{cik:010d}.json").json()
+        acc = ed.result_filing(doc, symbol, cik, "2026-12-18", today)
+        print("Verified results filing", symbol, acc)
+        assert acc
+    folder = Path(os.environ["RUNNER_TEMP"]) / "sec-index-check"
+    forms = ed.offerings(folder, date.fromisoformat(today), seconds=18)
+    print("Verified offering index", len(forms), sorted({r["form"] for r in forms}))
+    assert all(r["filed"] <= today and "expected" not in r for r in forms)
+    quotes = fetch._quotes(["NVDA", "AAPL"], timeout=7)
+    if quotes.get("NVDA", {}).get("regularMarketTime"):
+        q = quotes["NVDA"]
+        session = pd.Timestamp(q["regularMarketTime"],unit="s",tz="UTC").tz_convert("America/New_York").date()
+        px = {field: pd.DataFrame({"NVDA": [num], "^GSPC": [1]}, index=[pd.Timestamp(session)])
+              for field, num in (("Close", q["regularMarketPrice"]), ("Volume", 1))}
+        status, _ = fetch.verify_volume(px, pd.DataFrame({"ndx": [True]}, index=["NVDA"]), quotes=lambda _: quotes)
+        print("Verified volume", session, status, px["Volume"].iloc[0, 0])
+    else:
+        print("Volume quote deferred")

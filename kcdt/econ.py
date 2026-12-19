@@ -197,6 +197,8 @@ def label(rows, ff, memory=None, official=None):
             del memory[name]
     for r in rows:
         r["note"] = event_note(r.get("e"), r["d"])
+        if r.get("official") and r.get("a"):
+            continue  # The publisher already identified the period and source.
         r["ref"] = None if r["note"] else ref_period(r.get("e"), r["d"])
         if event_link(r.get("e"), r["d"]):
             r["link"] = event_link(r.get("e"), r["d"])
