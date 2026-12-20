@@ -107,7 +107,7 @@ def treasury(now, previous=()):
 
 def _earn_day(day):
     from .fetch import _earn_rows  # same request, with retries
-    return _earn_rows(day) or []
+    return _earn_rows(day)
 
 
 def _money(x):
@@ -142,21 +142,60 @@ def next_bday(day):
     return adjacent_session(day, 1)
 
 
-def earnings(today, stocks):
+def _calendar_for(day, by, prior=()):
+    """Keep a failed calendar distinct from a successful empty one. Never infer actual EPS."""
+    feed = _earn_day(day)
+    rows = {}
+    for item in feed or []:
+        t = (item.get("symbol") or "").strip().replace(".", "-")
+        if t in by:
+            rows[t] = (EARN_TIME.get(item.get("time")), _money(item.get("epsForecast")))
+    if not rows:
+        for item in prior:
+            t = item.get("s")
+            s = by.get(t)
+            if not s or (s.get("econf") and s.get("edate") != day and s.get("erep") != day):
+                continue
+            rows[t] = (item.get("tm"), item.get("est"))
+        for t, s in by.items():
+            if s.get("erep") == day:
+                tm = s.get("lastSession")
+            elif s.get("econf") and s.get("edate") == day:
+                tm = s.get("etime")
+            else:
+                continue
+            old_tm, est = rows.get(t, (None, None))
+            rows[t] = (tm or old_tm, est)
+        return rows, feed is None or bool(rows)
+    return rows, False
+
+
+def earnings(today, stocks, prior=None, pending=None):
     """Today's reporters in the universe, last night's / this morning's that are already out with EPS, and the
     next trading day's (so the brief the day before already says who reports tomorrow)."""
     by = {s["s"]: s for s in stocks}
     big = lambda s: s.get("ndx") or (s.get("mcap") or 0) >= 10
-    rows = lambda day: [(r["symbol"].strip().replace(".", "-"), EARN_TIME.get(r.get("time")), r) for r in _earn_day(day)
-                        if (r.get("symbol") or "").strip().replace(".", "-") in by]
+    y, tomorrow = prev_bday(today), next_bday(today)
+    calendars = {}
+    for day in (today, tomorrow, y):
+        fallback = ()
+        if prior and prior.get("d") == y:
+            if day == y:
+                fallback = prior.get("earn_today") or ()
+            elif day == today and prior.get("nd") == today:
+                fallback = prior.get("earn_next") or ()
+        calendars[day], uncertain = _calendar_for(day, by, fallback)
+        if uncertain and pending is not None:
+            pending.append(day)
+
     def listed(day):
-        return [dict(s=t, n=by[t].get("n"), tm=tm, est=_money(r.get("epsForecast")), ndx=bool(by[t].get("ndx")),
-                     mcap=by[t].get("mcap")) for t, tm, r in rows(day)]
-    out_today, out_next = listed(today), listed(next_bday(today))
-    y = prev_bday(today)
+        return [dict(s=t, n=by[t].get("n"), tm=tm, est=est, ndx=bool(by[t].get("ndx")),
+                     mcap=by[t].get("mcap")) for t, (tm, est) in calendars[day].items()]
+
+    out_today, out_next = listed(today), listed(tomorrow)
     done = []
     for day, tm_want in [(y, "amc"), (today, "bmo")]:
-        for t, tm, r in rows(day):
+        for t, (tm, _) in calendars[day].items():
             s = by[t]
             if tm != tm_want or not big(s):
                 continue
@@ -181,12 +220,14 @@ def live_results(data, now, prev=None):
     big = lambda s: s.get("ndx") or (s.get("mcap") or 0) >= 10
     old = {r["s"]: r for r in (prev or {}).get("rows", [])} if (prev or {}).get("d") == today else {}
     rows = []
-    for r in _earn_day(today):
-        t = (r.get("symbol") or "").strip().replace(".", "-")
-        if t not in by or not big(by[t]):
+    calendar, _ = _calendar_for(today, by, old.values())
+    for t, item in old.items():
+        if t in by and item.get("rep") is not None:
+            calendar.setdefault(t, (item.get("tm"), item.get("est")))
+    for t, (tm, est) in calendar.items():
+        if not big(by[t]):
             continue
-        tm = EARN_TIME.get(r.get("time"))
-        row = dict(s=t, tm=tm, est=_money(r.get("epsForecast")))
+        row = dict(s=t, tm=tm, est=est)
         if old.get(t, {}).get("rep") is not None:
             row.update({k: old[t][k] for k in ("est", "rep", "sur") if old[t].get(k) is not None})
         elif m >= (420 if tm == "bmo" else 960):
@@ -284,11 +325,12 @@ def build_brief(data, now=None):
                 dl[k] = dict(k=k, n=n, sym=y, link=QUOTE + y, eod=not live, live=live, **x)
         except Exception as e:
             print("daily failed:", y, e)
-    previous = []
+    previous, prior = [], {}
     last_brief = data.get("pm_d")
     if last_brief and last_brief <= today:
         try:
-            previous = json.loads((OUT / "pm" / f"{last_brief}.json").read_text(encoding="utf-8")).get("mkt", [])
+            prior = json.loads((OUT / "pm" / f"{last_brief}.json").read_text(encoding="utf-8"))
+            previous = prior.get("mkt", [])
         except (OSError, ValueError):
             pass
     mkt = [dl[k] for k, _y, _n in MKT if k in dl] + treasury(now, previous)
@@ -298,13 +340,14 @@ def build_brief(data, now=None):
                              days_file=str(ROOT / "cache" / "econ_days.json"), prev=data.get("econ")) or data.get("econ") or []
     for e in econ:
         e["key"] = e.get("imp") == 3 or any(k.lower() in (e.get("e") or "").lower() for k in KEY)
-    earn_today, earn_done, earn_next = earnings(today, stocks)
+    pending = []
+    earn_today, earn_done, earn_next = earnings(today, stocks, prior, pending)
     want = {s["s"] for s in stocks if s.get("ndx") or pass_kc(s) or (s.get("mcap") or 0) >= 50}
     want |= {e["s"] for e in earn_today + earn_done} | {t for t, _n in ETF}
     mv = movers(_yf_bars(sorted(want), "5d", "5m", True), now)
     etf = [dict(k=t, n=n, link=QUOTE + t, **mv[t]) for t, n in ETF if t in mv]
     b = dict(d=today, t=now_utc(), asof=data.get("asof"), idx=idx, etf=etf, mkt=mkt, world=world, econ=_econ_today(econ, today),
-             earn_today=earn_today, earn_done=earn_done, earn_next=earn_next, nd=next_bday(today), movers=mv)
+             earn_pending=pending, earn_today=earn_today, earn_done=earn_done, earn_next=earn_next, nd=next_bday(today), movers=mv)
     if now.hour * 60 + now.minute >= 570:
         b["late"] = True  # made after the 09:30 open: the "pre-market" prices include regular-session trading
     b["score"] = [(round(h["score"] * 100 / 16) if h.get("score") is not None else None) for h in (data.get("hist") or [])[-1:]] + \

@@ -207,11 +207,11 @@ def keep_history(data, folder):
     return None, None
 
 
-def write_stock_pages(pages):
+def write_stock_pages(pages, built=None):
     folder = OUT / "s"
     folder.mkdir(parents=True, exist_ok=True)
     for t, page in pages.items():
-        (folder / f"{t}.json").write_text(json.dumps(page, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        (folder / f"{t}.json").write_text(json.dumps(dict(page, built=built), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 # How many slow one-by-one Yahoo calls a run may make. The close build ("close") only takes the
@@ -379,7 +379,7 @@ def main():
     from .verified import separate_products
     today = pd.Timestamp.now(tz=NY).date()
     try:
-        listings, products = load_listings(ROOT / "cache", today)
+        listings, products = load_listings(ROOT / "cache", today, published_url=SITE + "data.json")
     except (RuntimeError, OSError, ValueError, TypeError, AttributeError) as exc:
         say(f"IPO directory deferred: {exc}")
         listings, products = None, {}
@@ -434,8 +434,15 @@ def main():
             occupied = {s["s"] for s in data["stocks"]} | set(data["special"])
             data["listings"] = {t: {k: v for k, v in row.items() if k not in ("chg", "d50", "ma50")}
                                 for t, row in prior.items() if t not in occupied and
-                                (not row.get("expected") or row["expected"] >= data["asof"])}
-        except (OSError, ValueError) as fallback_error:
+                                not row.get("expected")}
+            from .ipo import recover_upcoming
+            upcoming = {}
+            data["ipoStatus"] = dict(checked=today.isoformat(), months=[])
+            recover_upcoming(today, data["ipoStatus"], upcoming, published)
+            for t, (name, when) in upcoming.items():
+                if t not in occupied:
+                    data["listings"].setdefault(t, dict(n=name, expected=when))
+        except (OSError, ValueError, TypeError, AttributeError) as fallback_error:
             say(f"Last published IPO names unavailable: {fallback_error}")
     official_etfs = add_directory(data, ROOT / "cache", today.isoformat(), fund_names=sec_funds)
     from .edgar_directory import offerings
@@ -458,6 +465,7 @@ def main():
     if len(data["stocks"]) < 1000:
         sys.exit(f"only {len(data['stocks'])} stocks computed, refusing to publish")
     data["built"] = now_utc()
+    data["stockBuilt"] = data["built"]
     # single-stock ETFs for the search box and the stock page's 相關 ETF (never stops the build)
     try:
         from .etfs import etf_map, single_stock
@@ -479,7 +487,7 @@ def main():
     for c in data["checks"]:
         print("check:", "ok" if c["lv"] == 0 else "LOOK" if c["lv"] == 1 else "PROBLEM", c["t"])
     write_page(data)
-    write_stock_pages(stock_pages(px, data["stocks"]))
+    write_stock_pages(stock_pages(px, data["stocks"]), data["built"])
     if out:
         open(out, "a").write("run=true\n")
     say("site written")

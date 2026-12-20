@@ -18,7 +18,8 @@ PHILLY = {"Philadelphia Fed Manufacturing Index": ("General Business Activity", 
           "Philly Fed Business Conditions": ("General Business Activity", 9),
           "Philly Fed New Orders": ("New Orders", 4), "Philly Fed Prices Paid": ("Prices Paid", 4),
           "Philly Fed Employment": ("Number of Employees", 4), "Philly Fed CAPEX Index": ("Capital Expenditures", 9)}
-GROUPS = {"KC Fed": ["KC Fed Composite Index", "KC Fed Manufacturing Index"],
+GROUPS = {"Baker Hughes": ["U.S. Baker Hughes Total Rig Count"],
+          "KC Fed": ["KC Fed Composite Index", "KC Fed Manufacturing Index"],
           "CFTC": [f"CFTC {name} speculative net positions" for name in COT],
           "DOL": ["Initial Jobless Claims", "Continuing Jobless Claims", "Jobless Claims 4-Week Avg."],
           "Census": ["Building Permits", "Housing Starts"], "Philly Fed": PHILLY,
@@ -26,7 +27,8 @@ GROUPS = {"KC Fed": ["KC Fed Composite Index", "KC Fed Manufacturing Index"],
           "Treasury": ["4-Week Bill Auction", "8-Week Bill Auction"],
           "EIA": ["Natural Gas Storage"], "BEA": ["Current Account"]}
 OWNER = {name: key for key, names in GROUPS.items() for name in names}
-URLS = {"KC Fed": "https://www.kansascityfed.org/surveys/manufacturing-survey/",
+URLS = {"Baker Hughes": "https://rigcount.bakerhughes.com/",
+        "KC Fed": "https://www.kansascityfed.org/surveys/manufacturing-survey/",
         "DOL": "https://www.dol.gov/ui/data.pdf",
         "Census": "https://www.census.gov/construction/nrc/current/",
         "EIA": "https://ir.eia.gov/ngs/ngs.html",
@@ -69,7 +71,21 @@ def parse_html(key, day, doc):
     text = " ".join(" ".join(doc.xpath("//body//text()[not(ancestor::script or ancestor::style)]")).split())
     rows = [" ".join(t.text_content().split()) for t in doc.xpath("//tr")]
     label, out = stamp(day), {}
-    if key == "Census":
+    if key == "Baker Hughes":
+        # Summary count is all US rigs, never the oil-only count or Canada.
+        counts = []
+        for tr in doc.xpath("//tr"):
+            cells = [" ".join(" ".join(td.itertext()).split()) for td in tr.xpath("./th|./td")]
+            if len(cells) < 3 or cells[0] != "U.S." or not re.fullmatch(r"[1-9]\d{0,3}", cells[2]):
+                continue
+            try:
+                if datetime.strptime(cells[1], "%d %b %Y").date() == day:
+                    counts.append(cells[2])
+            except ValueError:
+                continue
+        if len(counts) == 1:
+            out[GROUPS[key][0], None] = (counts[0], None)
+    elif key == "Census":
         last = day.replace(day=1) - timedelta(days=1)
         if not ("RELEASE:" in text and label in text and last.strftime("%B %Y").upper() in text):
             return {}

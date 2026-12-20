@@ -64,7 +64,10 @@ SOURCES = [
     (r"CB Consumer Confidence", "https://www.conference-board.org/topics/consumer-confidence"),
     (r"Crude|Gasoline|Distillate|Cushing|Refinery", "https://www.eia.gov/petroleum/supply/weekly/"),
     (r"Natural Gas Storage", "https://ir.eia.gov/ngs/ngs.html"),
-    (r"Existing Home Sales|Pending Home", "https://www.nar.realtor/research-and-statistics"),
+    (r"Pending Home", "https://www.nar.realtor/research-and-statistics/housing-statistics/pending-home-sales"),
+    (r"US Leading Index", "https://www.conference-board.org/topics/us-leading-indicators"),
+    (r"Baker Hughes.*Rig Count", "https://rigcount.bakerhughes.com/"),
+    (r"Existing Home Sales", "https://www.nar.realtor/research-and-statistics"),
 ]
 
 

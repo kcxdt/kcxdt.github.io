@@ -3,7 +3,7 @@ import csv
 import io
 import json
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pandas as pd
 import requests
@@ -44,7 +44,43 @@ def directory(text, key):
     return out, etfs
 
 
-def load_listings(cache, today):
+def recover_upcoming(today, status, upcoming, published):
+    """Only use a recently verified calendar month missing from this run."""
+    old = published.get("ipoStatus") or {}
+    dates = dict(old.get("lastVerified") or {})
+    for month in old.get("months") or []:
+        dates[month] = old.get("checked")
+    current = status["months"]
+    last = status.setdefault("lastVerified", {})
+    months = {today.strftime("%Y-%m"), (today.replace(day=28) + timedelta(days=4)).strftime("%Y-%m")}
+    for month in months - set(current):
+        stamp = dates.get(month)
+        if not isinstance(stamp, str) or not (today - timedelta(days=7)).isoformat() <= stamp <= today.isoformat():
+            continue
+        if month in last and last[month] >= stamp:
+            continue
+        recovered = {}
+        for t, row in (published.get("listings") or {}).items():
+            if not isinstance(row, dict) or not t or symbol(t) != t:
+                continue
+            when, name = row.get("expected"), row.get("n")
+            if not isinstance(when, str) or not when.startswith(month+"-") or when < today.isoformat():
+                continue
+            try:
+                if date.fromisoformat(when).isoformat() != when:
+                    continue
+            except ValueError:
+                continue
+            if isinstance(name, str) and name.strip() and not OTHER.search(name):
+                recovered[t] = [name, when]
+        for t in [t for t, v in upcoming.items() if v[1].startswith(month)]:
+            upcoming.pop(t)
+        for t, item in recovered.items():
+            upcoming.setdefault(t, item)
+        last[month] = stamp
+
+
+def load_listings(cache, today, published_url=None):
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / "ipo-directory.json"
     old = json.loads(path.read_text(encoding="utf8")) if path.exists() else {}
@@ -102,7 +138,8 @@ def load_listings(cache, today):
                     when = pd.to_datetime(row.get("expectedPriceDate"), errors="coerce")
                     name = row.get("companyName") or ""
                     exchange = (row.get("proposedExchange") or "").upper()
-                    if s and name and not OTHER.search(name) and exchange.startswith(("NASDAQ", "NYSE")) and pd.notna(when):
+                    if (s and name and not OTHER.search(name) and exchange.startswith(("NASDAQ", "NYSE"))
+                            and pd.notna(when) and when.strftime("%Y-%m") == prefix):
                         batch[s] = [name, when.date().isoformat()]
                 upcoming = batch
                 if month >= today.replace(day=1):
@@ -110,10 +147,28 @@ def load_listings(cache, today):
         except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
             print(f"IPO calendar {month}: {exc}")
     upcoming = {s: v for s, v in upcoming.items() if v[1] >= today.isoformat()}
+    status = dict(checked=today.isoformat(), months=verified)
+    if published_url:
+        first = today.replace(day=1)
+        target = {first.strftime("%Y-%m"), (first + timedelta(days=32)).strftime("%Y-%m")}
+        last = {month: stamp for month, stamp in old.get("lastVerified", {}).items()
+                if month in target and (today-timedelta(days=7)).isoformat() <= stamp <= today.isoformat()}
+        last.update({month: today.isoformat() for month in verified})
+        status["lastVerified"] = last
+        # A fresh runner can lose the cache even though the published copy is still valid.
+        if target - set(last):
+            try:
+                response = requests.get(published_url, timeout=(2, 5))
+                response.raise_for_status()
+                recover_upcoming(today, status, upcoming, response.json())
+            except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+                print("IPO calendar fallback deferred:", type(exc).__name__)
+        upcoming = {s: v for s, v in upcoming.items() if v[1][:7] in last}
+        state["lastVerified"] = last
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(dict(state, recent=recent, upcoming=upcoming, offers=offers)), encoding="utf8")
     temp.replace(path)
-    return (names, recent, upcoming, offers, dict(checked=today.isoformat(), months=verified)), etfs
+    return (names, recent, upcoming, offers, status), etfs
 
 
 def searchable(px, stocks, special, sources):

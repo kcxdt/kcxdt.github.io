@@ -909,10 +909,6 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
                 row.update(pairs[0], retained=True)
         kept[day] = rows
         out += [dict(r) for r in rows]
-    if dpath:
-        first = (monday - pd.Timedelta(days=21)).strftime("%Y-%m-%d")
-        dpath.parent.mkdir(parents=True, exist_ok=True)
-        dpath.write_text(json.dumps({k: v for k, v in sorted(kept.items()) if k >= first}))
     from .econ import bls_changes, forexfactory, label
     path = pathlib.Path(labels_file) if labels_file else None
     memory = {}
@@ -940,6 +936,16 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
             except Exception as exc:
                 print("Release supplements deferred:", type(exc).__name__)
         out.sort(key=lambda row: (row["d"], row.get("u") or ""))
+    if dpath:
+        # Persist publisher supplements as well as calendar rows, so an outage
+        # on the next runner cannot roll a verified release back to blank.
+        for day in days:
+            verified = [r for r in out if r.get("d") == day and not r.get("scheduleOnly") and not r.get("hol")]
+            if verified and any(r.get("official") and r.get("a") for r in verified):
+                kept[day] = [{k: r[k] for k in keep_fields if k in r} for r in verified]
+        first = (monday - pd.Timedelta(days=21)).strftime("%Y-%m-%d")
+        dpath.parent.mkdir(parents=True, exist_ok=True)
+        dpath.write_text(json.dumps({k: v for k, v in sorted(kept.items()) if k >= first}))
     if path:
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(memory, ensure_ascii=False, indent=1, sort_keys=True))
@@ -1021,13 +1027,21 @@ def verify_volume(px, meta, *, quotes=None, seconds=16):
     pool = sorted(pool, key=lambda t: (not bool(meta.at[t, "ndx"]), -float(previous[t])))
     checked, revised = set(), set()
     deadline = time.monotonic() + seconds
-    for i in range(0, len(pool), 400):
-        if time.monotonic() >= deadline:
+    # Finish other batches after a single timeout. Give omitted symbols one
+    # smaller retry within the same budget, never retry conflicting quotes.
+    from collections import deque
+    batches = deque((pool[i:i+400], False) for i in range(0, len(pool), 400))
+    failures = 0
+    while batches:
+        batch, retry = batches.popleft()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or failures >= 2:
             break
-        batch = pool[i:i+400]
-        got = quotes(batch) if quotes else _quotes(batch, timeout=5)
-        if not got:
-            break
+        got = quotes(batch) if quotes else _quotes(batch, timeout=min(5, remaining))
+        failures = 0 if got else failures + 1
+        if not retry:
+            missing = [t for t in batch if t not in got]
+            batches.extend((missing[i:i+150], True) for i in range(0, len(missing), 150))
         for t in batch:
             q = got.get(t) or {}
             try:
