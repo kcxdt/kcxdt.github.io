@@ -37,14 +37,14 @@ jobs:
     outputs:
       run: ${{ steps.build.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
       # Fundamentals are slow to fetch, so keep them between runs and refresh the stalest each day
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: cache
           key: fundamentals-${{ github.run_id }}
@@ -69,7 +69,7 @@ jobs:
         run: python -m kcdt --reuse-same-close ${{ (github.event_name == 'schedule' || inputs.if_due) && '--if-due' || '' }}
       - name: Load existing site only on price failure
         if: steps.build.outputs.run == 'reuse'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: site
           key: site-latest
@@ -87,12 +87,12 @@ jobs:
             commit --quiet -m "Snapshot $(ls 20*.json | tail -1)" || exit 0
           git push --quiet origin history
       # The intraday econ refresh (econ.yml) starts from this build
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: github.ref == 'refs/heads/main' && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
         with:
           path: site
           key: site-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
         with:
           path: site
@@ -105,7 +105,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   # GitHub emails the repo owner about new issues, so a failed update opens one (and a later success closes it)
   report:

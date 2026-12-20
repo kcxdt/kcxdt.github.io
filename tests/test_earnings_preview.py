@@ -63,7 +63,7 @@ def test_cold_calendar_fallback_preserves_new_feed_rows(monkeypatch):
     seen = []
     def published(url, **kwargs):
         seen.append(url)
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"econ": [
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"built":"v1", "econ": [
             {"d": "2026-11-17", "e": "Existing event", "a": "old"},
             {"d": "2026-11-18", "e": "Missing day", "a": "1"},
             {"d": "2026-10-01", "e": "Outside window"}]})
@@ -73,7 +73,7 @@ def test_cold_calendar_fallback_preserves_new_feed_rows(monkeypatch):
     monkeypatch.setattr(fetch.time, "sleep", lambda _: None)
     monkeypatch.setattr(econ, "forexfactory", lambda: [])
     rows = fetch.economic_calendar(today="2026-11-18", published_url="https://example.test/data.json")
-    assert seen == ["https://example.test/data.json"]
+    assert seen == ["https://example.test/version.json", "https://example.test/data.json"]
     assert [(r["d"],r["e"],r["a"]) for r in rows if not r.get("hol")] == [
         ("2026-11-17","Existing event","new"), ("2026-11-18","Missing day","1")]
 

@@ -155,9 +155,8 @@ def _filings(data, now, *, tag_tech=False):
 
 def _published(url):
     try:
-        r = requests.get(url, timeout=(3, 5))
-        r.raise_for_status()
-        previous = r.json()
+        from .snapshot_reader import published
+        previous = published(url, timeout=(3, 5))
         if isinstance(previous, dict):
             return previous
     except (requests.RequestException, ValueError) as err:

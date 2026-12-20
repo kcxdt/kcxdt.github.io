@@ -30,8 +30,8 @@ jobs:
     if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -41,7 +41,7 @@ jobs:
         run: |
           pip install pytest
           python -m pytest -q tests
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v5
         with:
           path: site
           key: site-latest
@@ -49,11 +49,11 @@ jobs:
           fail-on-cache-miss: true
       - name: Verify published snapshot and rebuild the UI
         run: python -m kcdt.republish
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:
           path: site
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: github.ref == 'refs/heads/main'
         with:
           path: site
@@ -71,4 +71,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

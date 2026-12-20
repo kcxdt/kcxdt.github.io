@@ -395,7 +395,7 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
             other.append(r)
     retries = [r for group in zip_longest(need_eps, need_revenue, other) for r in group if r]
     def conflict(row):
-        return row.get("eqd") and row.get("qend") and row["eqd"][0] != row["qend"][:7]
+        return row.get("eqd") and row.get("qend") and (row["eqd"][0] or "")[:7] != row["qend"][:7]
     conflicts = [r for r in verify if conflict(r)]
     regular = [r for r in verify if not conflict(r)]
     conflict_slots = max_calls // 4
@@ -407,7 +407,10 @@ def supplement(stocks, asof, path, *, max_calls=50, seconds=90):
         # Reserve priority for missing annual or quarterly inputs, but rotate
         # older attempts ahead of equally incomplete names.
         missing = not r.get("eqv") or r.get("sq") is None or r.get("sa") is None
-        return seen, not missing, last, not r.get("ndx"), r["s"]
+        liquid = (r.get("vol") or 0) > 50000 and (r.get("c") or 0) > 20
+        focus = r.get("ndx") or (liquid and r.get("above50") and r.get("x50"))
+        # Give priority within a rotation, never ahead of newly reported companies.
+        return seen, not missing, int(last // 86400), not focus, not liquid, last, r["s"]
     regular.sort(key=verification_order)
     regular_symbols = {r["s"] for r in regular}
     order += complete_rows + regular

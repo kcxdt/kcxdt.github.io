@@ -3369,7 +3369,7 @@ DRAW.about = () => {
     .filter(([,items])=>items.length).map(([label,items])=>spill(1,`${items.length} 隻${label}`)+
       `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · ${esc(s.closeReason||'缺當日報價')} · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
   const retryDates=ed.filter(staleDate).length;
-  const dateNotice=[past&&`${past} 隻預計日已過`,retryDates&&`${nfmt(retryDates)} 隻沿用日期`,D.earnStatus?.unavailable&&'Nasdaq 日曆暫時未能連線'].filter(Boolean);
+  const dateNotice=[past&&`${past} 隻預計日已過`,retryDates&&`${nfmt(retryDates)} 隻沿用日期`,D.earnStatus?.unavailable?'Nasdaq 日曆暫時未能連線':D.earnStatus?.missingDays&&`日曆有 ${D.earnStatus.missingDays} 日未核實`].filter(Boolean);
   const sec=D.secStatus;
   const quarterGaps={mismatch:['EPS 季度不符',s=>epsIssue(s)==='EPS 季度不符'],undated:['EPS 比較季度待核實',s=>epsIssue(s)==='EPS 季度待核實'],missing:['缺 EPS 同期數字',s=>!s.eqv]};
   const missingField=(s,k)=>quarterGaps[k]?quarterGaps[k][1](s):s[k]==null;

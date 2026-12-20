@@ -79,7 +79,7 @@ def test_all_down_uses_original_official_links_not_synthetic_timestamps(monkeypa
 
 
 def test_outage_daily_reads_previous_public_feed_and_keeps_original_time(monkeypatch):
-    previous = dict(news=[row()], news_t=OLD)
+    previous = dict(built="v1", news=[row()], news_t=OLD)
     previous["news"][0].pop("via")
     monkeypatch.setattr(news.requests, "get", lambda *a, **kw: SimpleNamespace(
         raise_for_status=lambda: None, json=lambda: previous))

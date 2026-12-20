@@ -43,7 +43,7 @@ def test_daily_reuses_only_dated_snapshot(monkeypatch):
     saved = nq.snapshot(candles(), now)
     monkeypatch.setattr(premarket, "_yf_bars", lambda *args: {})
     monkeypatch.setattr(fetch.requests, "get", lambda *a, **kw: SimpleNamespace(
-        raise_for_status=lambda: None, json=lambda: {"nq": saved}))
+        raise_for_status=lambda: None, json=lambda: {"built":"v1", "nq_t": saved["at"], "nq": saved}))
     data = {}
     nq.update(data, now, previous_url="fixture")
     assert data["nq"] == saved

@@ -177,8 +177,10 @@ def test_render_preserves_close_chart_and_history(tmp_path, monkeypatch, empty_n
     site.write_page(data)
     site.write_stock_pages(pages)
     before = (tmp_path / "data.json").read_text(encoding="utf-8")
-    monkeypatch.setattr(republish.requests, "get", lambda *a, **kw: SimpleNamespace(
-        raise_for_status=lambda: None, json=lambda: json.loads(before)))
+    from kcdt import snapshot_reader
+    monkeypatch.setattr(snapshot_reader.requests, "get", lambda url, **kw: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: json.loads((tmp_path / "version.json").read_text())
+        if url.endswith("version.json") else json.loads(before)))
     history = tmp_path / "h" / (data["asof"] + ".json")
     chart = next((tmp_path / "s").glob("*.json"))
     original = [history.read_bytes(), chart.read_bytes()]

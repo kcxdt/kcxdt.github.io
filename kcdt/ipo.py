@@ -167,12 +167,11 @@ def load_listings(cache, today, published_url=None):
         # A fresh runner can lose the cache even though the published copy is still valid.
         if target - set(last):
             try:
-                response = requests.get(published_url, timeout=(2, 5))
-                response.raise_for_status()
-                recover_upcoming(today, status, upcoming, response.json())
+                from .snapshot_reader import published
+                recover_upcoming(today, status, upcoming, published(published_url, timeout=(2, 5)))
             except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
                 print("IPO calendar fallback deferred:", type(exc).__name__)
-        upcoming = {s: v for s, v in upcoming.items() if v[1][:7] in last}
+        upcoming = {s: v for s, v in upcoming.items() if v[1][:7] in last and s not in offers}
         state["lastVerified"] = last
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(dict(state, recent=recent, upcoming=upcoming, offers=offers)), encoding="utf8")
@@ -214,7 +213,8 @@ def searchable(px, stocks, special, sources):
             series = close[s].reindex(sessions)
             if record.get("listed"):
                 series = series.where(series.index >= pd.Timestamp(record["listed"]))
-            valid = series.where((series > 0) & (series < float("inf"))).dropna()
+            series = series.where((series > 0) & (series < float("inf")))
+            valid = series.dropna()
             if len(valid):
                 record.update(c=round(float(valid.iloc[-1]), 2), day=valid.index[-1].date().isoformat())
                 if len(valid) < 253 and valid.index[0] > sessions[0]:

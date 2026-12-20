@@ -87,3 +87,49 @@ def test_empty_directory_quote_is_retried_without_claiming_ipo(monkeypatch):
     monkeypatch.setattr(ipo,"_download",lambda *a,**kw:{"Close":pd.DataFrame({"X":[10.]},index=ix[-1:])})
     result=ipo.searchable({"Close":empty}, [], {}, ({"X":"Example"}, {"X":"2026-11-06"},{}))
     assert result["X"]["first"]=="2026-11-06" and "listed" not in result["X"]
+
+
+def test_edge_snapshot_retry_and_same_close_rejection(monkeypatch):
+    from kcdt import snapshot_reader as sr
+    seen = []
+    current = {"built":"v2", "econ_checked":"now", "nq":{"at":"10:00","revision":2}}
+    copies = iter([{"built":"v1"}, {**current, "econ_checked":"before"}, current])
+    def response(url, **kw):
+        seen.append(kw["headers"])
+        data = ({"built":"v2","econ_checked":"now","nq_t":"10:00","nq_rev":2}
+                if url.endswith("/version.json") else next(copies))
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: data)
+    monkeypatch.setattr(sr.time,"sleep",lambda n:None)
+    monkeypatch.setattr(sr.requests,"get",response)
+    assert sr.published("https://site.invalid/data.json")==current
+    assert len(seen)==6 and seen[0]!=seen[2]
+    copies = iter([current]*3)
+    with pytest.raises(ValueError):
+        sr.published("https://site.invalid/data.json",expected={"built":"v2"})
+    assert not sr.matches({}, {})
+    assert not sr.matches({"built":"v2","econ_checked":"now","nq_t":"10:00","nq_rev":3},current)
+
+
+def test_bad_ipo_close_does_not_manufacture_minus_100_percent():
+    ix = pd.bdate_range("2026-11-02", periods=3)
+    bars = pd.DataFrame({"^GSPC": 100., "IPO": [None, 20., 0.]}, index=ix)
+    listing = ipo.searchable({"Close": bars}, [], {}, ({"IPO": "Example"}, {}, {}))
+    assert listing["IPO"]["day"] == "2026-11-03" and "chg" not in listing["IPO"]
+
+
+def test_optional_volume_outage_does_not_block_news(monkeypatch):
+    from kcdt import refresh
+    monkeypatch.setattr(refresh, "collect_feeds", lambda _: {"feed": {"news": ["unchanged"]}})
+    def outage(*args):
+        raise TimeoutError
+    monkeypatch.setattr(volume, "review", outage)
+    assert refresh.collect({}) == {"feed": {"news": ["unchanged"]}}
+
+
+def test_late_volume_packet_cannot_modify_new_close():
+    from kcdt import refresh
+    latest = {"built": "new", "asof": "2026-12-18", "stocks": [{"s": "A", "vol": 60, "volumeProvisional": True}]}
+    packet = {"base": {"built": "old", "asof": latest["asof"]}, "feed": {},
+              "volume": {"checked": ["A"], "matched": ["A"]}}
+    assert not refresh.merge_feed(latest, packet)
+    assert "volumeReview" not in latest

@@ -15,6 +15,7 @@ from .ipo import load_listings, searchable
 from .verified import instrument_type
 from .checks import run as run_checks
 from .compute import build, kc_technical, stock_pages, wants_fundamentals
+from .snapshot_reader import published as read_snapshot
 from .mkt import EARLY_CLOSES, HOLIDAYS, NY, close_minute, close_due, is_trading_day
 from .fetch import (earnings_calendar, earnings_dates, economic_calendar, fear_greed, fetch_prices, fundamentals,
                     headlines, nasdaq_recent_gaps, profiles, review_large_moves, reported_after_fetch, report_times, retry_due, universe)
@@ -365,10 +366,8 @@ def main():
     say("earnings dates")
     if mode == "warm":
         # Warm only the SEC cache, using a published session so partial intraday bars cannot enter it.
-        from urllib.request import urlopen
         try:
-            with urlopen(SITE + "data.json", timeout=20) as response:
-                published = json.load(response)
+            published = read_snapshot(SITE + "data.json")
             status = supplement(published["stocks"], published["asof"], ROOT / "cache" / "sec_quarters.json",
                                 max_calls=200, seconds=180)
             say(f"Midday SEC review: {status}")
@@ -425,14 +424,12 @@ def main():
                 row["listingReview"] = True
     else:
         say("Using last published IPO directory")
-        from urllib.request import urlopen
         try:
-            with urlopen(SITE + "data.json", timeout=20) as response:
-                published = json.load(response)
-                prior = published.get("listings", {})
-                ranked = {s["s"] for s in data["stocks"]}
-                data["etfNames"].update({t: n for t, n in published.get("etfNames", {}).items()
-                                         if t not in ranked and t not in products})
+            published = read_snapshot(SITE + "data.json")
+            prior = published.get("listings", {})
+            ranked = {s["s"] for s in data["stocks"]}
+            data["etfNames"].update({t: n for t, n in published.get("etfNames", {}).items()
+                                     if t not in ranked and t not in products})
             occupied = {s["s"] for s in data["stocks"]} | set(data["special"])
             data["listings"] = {t: {k: v for k, v in row.items() if k not in ("chg", "d50", "ma50")}
                                 for t, row in prior.items() if t not in occupied and

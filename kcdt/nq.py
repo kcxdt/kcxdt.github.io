@@ -142,10 +142,8 @@ def update(data, now=None, *, previous_url=None):
     now = pd.Timestamp(now if now is not None else pd.Timestamp.now(tz=NY)).tz_convert(NY)
     if previous_url and not data.get("nq"):
         try:
-            import requests
-            resp = requests.get(previous_url, timeout=(2, 4))
-            resp.raise_for_status()
-            saved = resp.json().get("nq") or {}
+            from .snapshot_reader import published
+            saved = published(previous_url, timeout=(2, 4)).get("nq") or {}
             at = pd.Timestamp(saved["at"]).tz_convert(NY)
             day = at.date().isoformat()
             if at.hour >= 18:
