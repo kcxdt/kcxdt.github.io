@@ -379,7 +379,7 @@ def main():
     from .verified import separate_products
     today = pd.Timestamp.now(tz=NY).date()
     try:
-        listings, products = load_listings(ROOT / "cache", today)
+        listings, products = load_listings(ROOT / "cache", today, published_url=SITE + "data.json")
     except (RuntimeError, OSError, ValueError, TypeError, AttributeError) as exc:
         say(f"IPO directory deferred: {exc}")
         listings, products = None, {}
@@ -434,8 +434,15 @@ def main():
             occupied = {s["s"] for s in data["stocks"]} | set(data["special"])
             data["listings"] = {t: {k: v for k, v in row.items() if k not in ("chg", "d50", "ma50")}
                                 for t, row in prior.items() if t not in occupied and
-                                (not row.get("expected") or row["expected"] >= data["asof"])}
-        except (OSError, ValueError) as fallback_error:
+                                not row.get("expected")}
+            from .ipo import recover_upcoming
+            upcoming = {}
+            data["ipoStatus"] = dict(checked=today.isoformat(), months=[])
+            recover_upcoming(today, data["ipoStatus"], upcoming, published)
+            for t, (name, when) in upcoming.items():
+                if t not in occupied:
+                    data["listings"].setdefault(t, dict(n=name, expected=when))
+        except (OSError, ValueError, TypeError, AttributeError) as fallback_error:
             say(f"Last published IPO names unavailable: {fallback_error}")
     official_etfs = add_directory(data, ROOT / "cache", today.isoformat(), fund_names=sec_funds)
     from .edgar_directory import offerings

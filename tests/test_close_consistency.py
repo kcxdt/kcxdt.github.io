@@ -65,3 +65,54 @@ def test_stock_page_carries_close_build(monkeypatch, tmp_path):
     monkeypatch.setattr(site, "OUT", tmp_path)
     site.write_stock_pages({"ABC": {"s": "ABC"}}, "2026-12-19T14:14Z")
     assert json.loads((tmp_path / "s/ABC.json").read_text())["built"] == "2026-12-19T14:14Z"
+
+
+def test_ipo_supplement_only_restores_recently_checked_missing_months():
+    from datetime import date
+    from kcdt.ipo import recover_upcoming
+    today = date(2026, 12, 19)
+    prior = dict(ipoStatus=dict(checked="2026-12-16", months=["2026-12", "2027-01"]),
+                 listings={"AAA": dict(n="Example", expected="2027-01-03"),
+                           "BBB": dict(n="Updated", expected="2026-12-29"),
+                           "CCC": dict(n="Expired", expected="2026-12-11"),
+                           "DDD": dict(n="Wrong", expected="2027-01-32"),
+                           "EEE": dict(n="Form only", filed="2026-12-18")})
+    fresh = dict(months=["2026-12"])
+    result = {}
+    recover_upcoming(today, fresh, result, prior)
+    assert result == {"AAA": ["Example", "2027-01-03"]}
+    assert fresh == dict(months=["2026-12"], lastVerified={"2027-01": "2026-12-16"})
+    for stamp in ("2026-12-11", "2026-12-20"):
+        prior["ipoStatus"]["checked"] = stamp
+        restored = {}
+        recover_upcoming(today, dict(months=[]), restored, prior)
+        assert not restored
+
+
+def test_rig_count_requires_matching_week_country_and_metric():
+    from datetime import date
+    from lxml import html
+    from kcdt.releases import parse_html
+    day = date(2026, 12, 18)
+    row = "<tr><td>U.S.</td><td>18 Dec<br/>2026</td><td>612</td><td>+4</td></tr>"
+    doc = html.fromstring("<table>" + row.replace("U.S.", "Canada") + row + "</table>")
+    assert parse_html("Baker Hughes", day, doc) == {("U.S. Baker Hughes Total Rig Count", None): ("612", None)}
+    assert not parse_html("Baker Hughes", date(2026, 12, 11), doc)
+    assert not parse_html("Baker Hughes", day, html.fromstring("<table>" + row + row + "</table>"))
+
+
+def test_economic_fallback_survives_cache_only_runner(tmp_path, monkeypatch):
+    from kcdt import fetch, agency, econ, releases
+    day = "2026-12-18"
+    when = pd.Timestamp(day+" 19:00", tz="UTC")
+    row = dict(e="U.S. Baker Hughes Total Rig Count", d=day, u=day+"T18:00Z", a=None, p="608")
+    monkeypatch.setattr(fetch, "_econ_day", lambda d: None)
+    monkeypatch.setattr(fetch.time, "sleep", lambda _: None)
+    monkeypatch.setattr(agency, "enhance", lambda *a: None)
+    monkeypatch.setattr(econ, "forexfactory", lambda: [])
+    monkeypatch.setattr(releases, "read_release", lambda *a: ("source", {(row["e"], None): ("612", None)}))
+    args = dict(today=day, now=when, days_file=tmp_path / "calendar.json", agencies=True, releases=True)
+    assert fetch.economic_calendar(prev=[row], **args)[0]["a"] == "612"
+    monkeypatch.setattr(releases, "read_release", lambda *a: None)
+    result = fetch.economic_calendar(**args)[0]
+    assert (result["a"], result["official"], result["retained"]) == ("612", "Baker Hughes", True)

@@ -30,3 +30,18 @@ assert.ok(calls[1][0].includes('retry=') && calls[1][1]==='no-store');
 assert.equal(await bars.dailyBars(s,-1),undefined);
 assert.equal(calls.length,2);
 console.log('daily bars, legacy snapshots and retry isolation passed');
+
+const tiles=[];
+const el=(type,attrs)=>{
+  if(attrs.class==='tile') tiles.push(attrs);
+  return {getBBox:()=>({width:2,height:2}),remove(){},setAttribute(){},addEventListener(){}};
+};
+const heat=new Function('S','el','$', 'ZH','esc','cls','sgn','f',
+  part('function squarify(', '// ---------- 今日有咩變咗')+'\nreturn {squarify,heat}')
+  (['large','small'].map((sec,i)=>({ndx:true,sec,s:sec,mcap:i?1:9999,chg:1})),
+   el,()=>({getBoundingClientRect:()=>({width:324}),setAttribute(){}}),{},String,String,String,String);
+assert.deepEqual(heat.squarify([{v:1}],0,0,8,0),[]);
+heat.heat();
+assert.equal(tiles.length,2);
+assert.ok(tiles.every(t=>t.width>0&&t.height>0&&Number.isFinite(t.width+t.height+t.x+t.y)));
+console.log('compact heatmap sector passed');

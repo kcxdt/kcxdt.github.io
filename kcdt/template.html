@@ -1766,7 +1766,7 @@ function route(){
   if(v==='stock' && listingRow(sT)){
     v='security';
     const r=listingRow(sT);
-    const status=r.edgar?'SEC 公司代碼 · '+(r.form? r.form+' 申報 '+r.filed+' · ':'')+'上市日期待核實':r.expected?'待上市 · 預計定價日（美東） '+r.expected:r.listed?'上市日期（美東） '+r.listed:r.first?'首個有報價交易日 '+r.first:'已列入交易所名冊';
+    const status=r.edgar?'SEC 公司代碼 · '+(r.form? r.form+' 申報 '+r.filed+' · ':'')+'上市日期待核實':r.expected?expectedLabel(r)+'（美東） '+r.expected:r.listed?'上市日期（美東） '+r.listed:r.first?'首個有報價交易日 '+r.first:'已列入交易所名冊';
     $('security-info').innerHTML=`<h2>${star(sT)} ${esc(sT)} · ${esc(r.n)}</h2><p>${esc(status)} ${r.issuerCik?esc(r.form+" 申報 "+r.filed)+" · ":""}${r.edgar||r.issuerCik?`<a href="https://www.sec.gov/edgar/browse/?CIK=${Number(r.edgar||r.issuerCik)}" target="_blank" rel="noopener">SEC EDGAR ↗</a>`:''} ${r.source?`<a href="${esc(r.source)}" target="_blank" rel="noopener">交易所公告 ↗</a>`:''}</p>
       ${r.expected?'':`<p>延遲報價 <span data-live="${esc(sT)}">${liveCell(sT)}</span></p>
         <p>最近收市 ${r.c==null?'等待收市價':f(r.c)+' USD · '+esc(r.day)} · 單日升跌 ${r.chg==null?'—':sgn(r.chg,2)+'%'}</p>
@@ -2270,10 +2270,12 @@ function fearGreed(){
 
 // ---------- 機會 ----------
 function squarify(items, x, y, w, h){ // items sorted desc by v; returns items with x,y,w,h
-  const out=[], total=items.reduce((a,b)=>a+b.v,0); if(!total) return out;
+  const out=[], total=items.reduce((a,b)=>a+b.v,0);
+  if(!(w>0 && h>0 && total>0 && Number.isFinite(total))) return out;
   const scale=w*h/total; let rest=items.map(it=>({...it,a:it.v*scale}));
   while(rest.length){
-    const short=Math.min(w,h); let row=[rest[0]], i=1;
+    const short=Math.min(w,h); if(!(short>0)) break;
+    let row=[rest[0]], i=1;
     const worst=r=>{const s=r.reduce((a,b)=>a+b.a,0), mx=Math.max(...r.map(z=>z.a)), mn=Math.min(...r.map(z=>z.a));return Math.max(short*short*mx/(s*s), s*s/(short*short*mn))};
     while(i<rest.length && worst([...row,rest[i]])<=worst(row)){row.push(rest[i]);i++}
     const s=row.reduce((a,b)=>a+b.a,0), thick=s/short; let off=0;
@@ -2296,18 +2298,23 @@ function heat(){
   const W=Math.max(300,Math.round(svg.getBoundingClientRect().width)||1200), H=Math.round(W<700?W*1.7:Math.min(W*0.5,760));
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
   const fits=(node,w,h)=>{const b=node.getBBox(); return b.width+8<=w && b.height+2<=h};
-  const  rows=S.filter(s=>s.ndx), withCap=rows.filter(s=>s.mcap);
+  const rows=S.filter(s=>s.ndx), withCap=rows.filter(s=>Number.isFinite(s.mcap)&&s.mcap>0);
   const useCap=withCap.length>=rows.length*0.8, list=(useCap?withCap:rows.filter(s=>s.av>0)).map(s=>({...s,v:useCap?s.mcap:(s.av*s.c)}));
   const groups={}; list.forEach(s=>{(groups[s.sec]=groups[s.sec]||[]).push(s)});
   const gl=Object.entries(groups).map(([k,v])=>({k,v:v.reduce((a,b)=>a+b.v,0),items:v.sort((a,b)=>b.v-a.v)})).sort((a,b)=>b.v-a.v);
   const span=heatK==='chg'?3:heatK==='r5'?6:12;
   squarify(gl,0,0,W,H).forEach(g=>{
     el('rect',{x:g.x,y:g.y,width:g.w,height:g.h,fill:'var(--panel)',stroke:'var(--bg)','stroke-width':3},svg);
-    const lab=el('text',{x:g.x+5,y:g.y+13,class:'sl'},svg); lab.textContent=ZH[g.k]||g.k; if(!fits(lab,g.w,g.h)) lab.remove();
-    squarify(g.items,g.x+2,g.y+17,Math.max(0,g.w-4),Math.max(0,g.h-19)).forEach(t=>{
+    // Keep the tile when a narrow sector cannot also fit the title and gutters.
+    const compact=g.h<26 || g.w<10;
+    if(!compact){
+      const lab=el('text',{x:g.x+5,y:g.y+13,class:'sl'},svg); lab.textContent=ZH[g.k]||g.k; if(!fits(lab,g.w,g.h)) lab.remove();
+    }
+    const pad=compact?0:2, top=compact?0:17;
+    squarify(g.items,g.x+pad,g.y+top,g.w-2*pad,g.h-top-pad).forEach(t=>{
       const v=t[heatK]??0, k=Math.min(1,Math.abs(v)/span), mix=Math.round(25+75*k);
       const fill=v>0?`color-mix(in srgb, var(--up) ${mix}%, var(--flat))`:v<0?`color-mix(in srgb, var(--down) ${mix}%, var(--flat))`:'var(--flat)';
-      const r=el('rect',{x:t.x,y:t.y,width:Math.max(0,t.w-1),height:Math.max(0,t.h-1),fill,class:'tile'},svg);
+      const r=el('rect',{x:t.x,y:t.y,width:t.w>2?t.w-1:t.w,height:t.h>2?t.h-1:t.h,fill,class:'tile'},svg);
       const info=`<b>${t.s}</b> ${esc(t.n)}<br><span class="${cls(v)}">${sgn(v,2)}%</span>${t.mcap?` · 市值 ${f(t.mcap*10,0)} 億美元`:''}`;
       const show=e=>{const box=svg.parentElement.getBoundingClientRect(); tip.innerHTML=info; tip.hidden=false;
         const x=e.clientX-box.left, y=e.clientY-box.top, tw=tip.offsetWidth;
@@ -3158,7 +3165,7 @@ function pmToday(b, rows, nm){
   const who=wait.length===rows.length?'上面全部':`${wait.slice(0,4).map(e=>e.s).join('、')}${wait.length>4?` 等 ${wait.length} 隻`:''}`;
   const notes=[];
   if(res) notes.push(`實際 EPS 同延長時段變動喺報告之後自動補上（最後檢查：${hkFmt(L.t)} 香港時間，Yahoo 數據）。只計 Nasdaq-100 同市值 100 億美元以上。`);
-  if(wait.length) notes.push(`${who}嘅公布時間已經過咗，但仲未有實際 EPS。收市後網站會喺美東約 17:00 同 19:00 自動再查（Yahoo 通常公布後一兩個鐘先有數）。未核實前會保留空白。`);
+  if(wait.length) notes.push(`${who}嘅預定公布時間已過，呢份報告未有實際 EPS。${day===b.d?'收市後會再查。':''}未核實前會保留空白。`);
   return table+(notes.length?`<p class="muted small" style="margin-top:8px">${notes.join('<br>')}</p>`:'');
 }
 function pmEarn(b){
@@ -3508,7 +3515,7 @@ let econAll=false, newsCat='all';
 function econSources(rows=D.econ||[]){
   const events=rows.filter(e=>!e.hol);
   return [events.some(e=>e.official==='BLS')&&'bls',events.some(e=>e.schedule==='BEA'||e.official==='BEA')&&'bea',
-    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC'].filter(k=>events.some(e=>e.official===k)),
+    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC','Baker Hughes'].filter(k=>events.some(e=>e.official===k)),
     events.some(e=>!e.scheduleOnly)&&'nasdaq',events.some(e=>e.labelCheck)&&'forex'].filter(Boolean);
 }
 function econStamp(){
@@ -3559,7 +3566,7 @@ function drawEcon(){
   const card=d=>{const dd=new Date(d+'T12:00:00');
     return `<div class="panel tablewrap" style="padding:10px 12px"${d===today?' id="econ-today"':''}><h3 style="margin-bottom:6px"><span class="num">${d.slice(5)}</span> <span class="muted small">星期${WD[dd.getDay()]}${d===today?' · 今日':''}</span></h3><table><thead><tr><th>時間</th><th>數據</th><th>狀態</th><th class="r">實際</th><th class="r">預期</th><th class="r">前值</th></tr></thead><tbody>${days[d].sort((a,b)=>(!!b.hol-!!a.hol)||(a.t||0)-(b.t||0)).map(e=>{const z=e.hol?holName(e):econZh(e.e||''), [st,sc]=ESTATE[e.state];
       return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${e.schedule==='BEA'?' <small class="muted">BEA 時間</small>':''}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
-      <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${esc(e.a||'—')}</b>${e.official?' <small class="muted">'+esc(e.official)+'</small>':''}</td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
+      <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${esc(e.a||'—')}</b>${e.official==='Baker Hughes'?' <a class="muted small" href="https://rigcount.bakerhughes.com/" target="_blank" rel="noopener noreferrer">Baker Hughes ↗</a>':e.official?' <small class="muted">'+esc(e.official)+'</small>':''}</td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
   const ks=Object.keys(days).sort(), past=ks.filter(d=>d<today), rest=ks.filter(d=>d>=today);
   $('econ').innerHTML = (past.length?`<details class="panel" style="padding:10px 12px"><summary class="small" style="cursor:pointer">之前 ${past.length} 日嘅數據</summary><div style="display:grid;gap:12px;margin-top:10px">${past.map(card).join('')}</div></details>`:'')
     + rest.map(card).join('') || `<div class="panel muted">${(D.econ||[]).length?'呢兩個星期冇重要數據，撳「全部」睇晒。':'今次拎唔到經濟數據。'}</div>`;
@@ -4695,6 +4702,7 @@ const sourceLinks = {
   Census:['Census','https://www.census.gov/construction/nrc/current/'],
   'KC Fed':['KC Fed','https://www.kansascityfed.org/surveys/manufacturing-survey/'],
   'Philly Fed':['Philly Fed','https://www.philadelphiafed.org/surveys-and-data/regional-economic-analysis'],
+  'Baker Hughes':['Baker Hughes Rig Count','https://rigcount.bakerhughes.com/'],
   CFTC:['CFTC','https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm'],
   EIA:['EIA','https://ir.eia.gov/ngs/ngs.html'],
   Treasury:['TreasuryDirect','https://www.treasurydirect.gov/auctions/announcements-data-results/'],
@@ -4729,6 +4737,12 @@ for(const [heading,keys,date] of [
   const group=h.closest('.sechead,.row')||h.closest('h2')||h;
   group.insertAdjacentHTML('afterend',sourceLine(keys,date));
 }
+function expectedLabel(r){
+  const month=r.expected.slice(0,7), st=D.ipoStatus;
+  if(st?.checked===ymd(nyNow())&&st.months?.includes(month)) return '預計定價';
+  const last=st?.lastVerified?.[month];
+  return '預計定價 · 待核實'+(last?'（沿用 '+last+'）':'');
+}
 function paintIPO(){
   const days=+$('ipo-days').value, limit=Date.parse(D.asof)-(days-1)*864e5;
   const date=r=>r.listed||r.first||r.priced||'';
@@ -4741,7 +4755,7 @@ function paintIPO(){
   const st=D.ipoStatus, complete=st?.checked===ymd(nyNow()) && st.months?.length===2;
   $('ipo-total').textContent=list.length+' 隻'+(days?'':` · ${st?.checked?'美東 '+st.checked+' 查詢':'未有核對紀錄'} · ${complete?'已查今月同下月':'日曆未核實，可能有遺漏'}`);
   $('ipo-body').innerHTML=list.map(r=>`<tr><td class="frz">${star(r.s)}${tk(r)}</td><td>${esc(r.n)}</td>
-    <td>${esc(r.expected||date(r))}<br><small>${r.expected?'預計定價':r.listed?'已核實上市':r.first?'首個報價':'已定價'}</small></td>
+    <td>${esc(r.expected||date(r))}<br><small>${r.expected?esc(expectedLabel(r)):r.listed?'已核實上市':r.first?'首個報價':'已定價'}</small></td>
     <td>${f(r.offer)}</td><td>${f(r.c)}<br><small>${esc(r.day||'')}${r.day && r.day!==D.asof?' 舊價':''}</small></td>
     <td class="${cls(r.sinceFirst)}">${r.sinceFirst!=null?sgn(r.sinceFirst,2)+'%':'—'}</td>
     <td>${f(r.high)} / ${f(r.low)}</td><td>${[5,10,20].map(d=>f(r['vol'+d],0)).join(' / ')}</td>
