@@ -414,7 +414,8 @@ def fundamentals(tickers, cache_file, max_age_days=7, max_calls=250, pause=0.6, 
                  all(cache[t].get(k) is None for k in ("mcap", "ind", "beta")) and
                  now - cache[t].get("_attempt", 0) >= RETRY_AFTER}
     gaps_due = {t for t in (hot or ()) if t in tickers and t in cache
-                and any(cache[t].get(k) is None for k in ("beta", "inst", "sq", "mcap"))
+                and (any(cache[t].get(k) is None for k in ("beta", "inst", "sq", "mcap"))
+                     or len(cache[t].get("reva") or []) < 2)
                 and now - cache[t].get("_attempt", cache[t].get("_ts", 0)) >= 2*86400}
     current = lambda r: r.get("_v", 1) >= SCHEMA and not (r.get("epsq") and not r.get("qend")) and not (r and _blank(r) and not r.get("_empty"))
     age = lambda t: (current(cache.get(t, {})), cache.get(t, {}).get("_ts", 0))
@@ -655,7 +656,7 @@ def _earn_rows(day, tries=2, far=False):
     return None
 
 
-def earnings_calendar(days=63, back=100, cache_file=None, today=None):
+def earnings_calendar(days=63, back=100, cache_file=None, today=None, *, status=None):
     """({ticker: [date, "bmo" | "amc" | None, market cap in US$ bn | None]} for the next `days` calendar days
     (about a quarter ahead, so the next date of most companies is a scheduled one rather than Yahoo's guess),
     {ticker: date} of reports in the last `back` days that came with an actual EPS, i.e. confirmed as published).
@@ -689,6 +690,9 @@ def earnings_calendar(days=63, back=100, cache_file=None, today=None):
             if all(fetched[d] is None for d in batch):
                 print(f"earnings calendar: source unavailable, {len(ask)-start_at-len(batch)} dates deferred")
                 break
+    if status is not None:
+        missing = sum(rows is None for rows in fetched.values())
+        status.update(unavailable=bool(fetched) and missing == len(fetched), missingDays=missing)
     for d in span:
         day = d.strftime("%Y-%m-%d")
         if cached(d):
@@ -870,9 +874,8 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
     if missing and published_url:
         try:
             published = {}
-            response = requests.get(published_url, timeout=(3, 6))
-            response.raise_for_status()
-            for row in response.json().get("econ", []):
+            from .snapshot_reader import published as read_snapshot
+            for row in read_snapshot(published_url).get("econ", []):
                 if row.get("d") in missing and row.get("scheduleOnly"):
                     previous.append(row)
                 elif row.get("d") in missing and row.get("e") and not row.get("hol"):

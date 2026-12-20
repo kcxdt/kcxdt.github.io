@@ -145,7 +145,7 @@ def test_calendar_picks_newer_published_actual_over_close_cache(tmp_path, monkey
     monkeypatch.setattr(agency, "enhance", lambda *args: None)
     published = dict(old, a="-222B", checkedAt="2026-12-18T13:33:00Z")
     monkeypatch.setattr(fetch.requests, "get", lambda *a, **k: SimpleNamespace(
-        raise_for_status=lambda: None, json=lambda: dict(econ=[published])))
+        raise_for_status=lambda: None, json=lambda: dict(built="v1", econ=[published])))
     rows = fetch.economic_calendar(today=old["d"], now=NOW, days_file=path, agencies=True,
                                    published_url="https://preview.invalid/data.json")
     assert rows[0]["a"] == "-222B" and rows[0]["retained"]

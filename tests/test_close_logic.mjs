@@ -45,3 +45,21 @@ heat.heat();
 assert.equal(tiles.length,2);
 assert.ok(tiles.every(t=>t.width>0&&t.height>0&&Number.isFinite(t.width+t.height+t.x+t.y)));
 console.log('compact heatmap sector passed');
+
+const hints=new Function('D',part('const volNote=', 'const kvol =')+'return {volNote,staleDate,dateLabel}')(D);
+assert.equal(hints.volNote({vol:0,volumeProvisional:true}),'（待核實）');
+assert.equal(hints.volNote({vol:10,volumeProvisional:true}),'（初值）');
+assert.equal(hints.volNote({vol:10}),'');
+D.volumeReview={matched:['A']};
+assert.equal(hints.volNote({s:'A',vol:10,volumeProvisional:true}),'（日線覆核）');
+const saved={ederr:'2026-12-18',edchecked:'2026-12-07',econf:true};
+assert.match(hints.dateLabel(saved),/待核實/);
+assert.equal(hints.dateLabel({...saved,edchecked:'2026-12-19'}),'已排期');
+assert.equal(hints.dateLabel({}),'預計');
+const form=[['sym','AMD']];
+const stamp=new Function('FormData','$','jEdit','jFills','jShots','jSessionManual',
+  part('function journalDraft()', 'let journalLoading=')+'return journalDraft')(class {constructor(){return form}},()=>null,null,[],[],false);
+const key=stamp();
+assert.equal(stamp(),key);
+form[0][1]='MSFT';
+assert.notEqual(stamp(),key);

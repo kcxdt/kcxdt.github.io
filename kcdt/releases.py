@@ -18,7 +18,10 @@ PHILLY = {"Philadelphia Fed Manufacturing Index": ("General Business Activity", 
           "Philly Fed Business Conditions": ("General Business Activity", 9),
           "Philly Fed New Orders": ("New Orders", 4), "Philly Fed Prices Paid": ("Prices Paid", 4),
           "Philly Fed Employment": ("Number of Employees", 4), "Philly Fed CAPEX Index": ("Capital Expenditures", 9)}
-GROUPS = {"Baker Hughes": ["U.S. Baker Hughes Total Rig Count"],
+GROUPS = {"Michigan": ["Michigan Consumer Sentiment", "Michigan Consumer Expectations", "Michigan Current Conditions",
+                       "Michigan 1-Year Inflation Expectations", "Michigan 5-Year Inflation Expectations"],
+          "NAR": ["Pending Home Sales"], "Conference Board": ["US Leading Index"],
+          "Baker Hughes": ["U.S. Baker Hughes Total Rig Count"],
           "KC Fed": ["KC Fed Composite Index", "KC Fed Manufacturing Index"],
           "CFTC": [f"CFTC {name} speculative net positions" for name in COT],
           "DOL": ["Initial Jobless Claims", "Continuing Jobless Claims", "Jobless Claims 4-Week Avg."],
@@ -27,7 +30,10 @@ GROUPS = {"Baker Hughes": ["U.S. Baker Hughes Total Rig Count"],
           "Treasury": ["4-Week Bill Auction", "8-Week Bill Auction"],
           "EIA": ["Natural Gas Storage"], "BEA": ["Current Account"]}
 OWNER = {name: key for key, names in GROUPS.items() for name in names}
-URLS = {"Baker Hughes": "https://rigcount.bakerhughes.com/",
+URLS = {"Michigan": "https://www.sca.isr.umich.edu/",
+        "NAR": "https://www.nar.realtor/research-and-statistics/housing-statistics/pending-home-sales",
+        "Conference Board": "https://www.conference-board.org/topics/us-leading-indicators/",
+        "Baker Hughes": "https://rigcount.bakerhughes.com/",
         "KC Fed": "https://www.kansascityfed.org/surveys/manufacturing-survey/",
         "DOL": "https://www.dol.gov/ui/data.pdf",
         "Census": "https://www.census.gov/construction/nrc/current/",
@@ -67,10 +73,64 @@ def claims(text, day):
     return out
 
 
+def michigan(doc, day, schedule):
+    """Both prints have the same event names. Match the university's dated release calendar first."""
+    text = " ".join(" ".join(doc.xpath("//body//text()[not(ancestor::script or ancestor::style)]")).split())
+    heading = re.search(r"\b(Preliminary|Final) Results for ([A-Za-z]+ \d{4})\b", text)
+    if not heading or heading[2] != day.strftime("%B %Y") or not re.search(
+            rf"RELEASE DATES FOR\s+{day.year}\b", schedule, re.I):
+        return {}
+    kind = "Final" if heading[1] == "Final" else "Prelim"
+    name = day.strftime("%B")
+    if not re.search(rf"(?m)^[ \t]*{name}\s+0?{day.day}\s+{name}\s+{kind}(?:inary)?\s*$", schedule):
+        return {}
+    out = {}
+    titles = {"Index of Consumer Sentiment": "Michigan Consumer Sentiment",
+              "Current Economic Conditions": "Michigan Current Conditions",
+              "Index of Consumer Expectations": "Michigan Consumer Expectations"}
+    for tr in doc.xpath("//tr"):
+        cells = [" ".join(" ".join(c.itertext()).split()) for c in tr.xpath("./th|./td")]
+        if len(cells) >= 2 and cells[0] in titles and re.fullmatch(r"\d{1,3}\.\d", cells[1]):
+            out[titles[cells[0]], None] = (cells[1], month(day))
+    for label, period in [("Year-ahead", 1), ("Long-run", 5)]:
+        # Accept only an explicit destination, never the previous value, range or forecast.
+        match = re.search(rf"\b{label} inflation expectations [^.!?%]{{0,55}}?"
+                          r"(?:from -?\d+\.\d% (?:last month )?)?(?:to|at) (-?\d+\.\d)%[., ]", text, re.I)
+        if match:
+            out[f"Michigan {period}-Year Inflation Expectations", None] = (match[1]+"%", month(day))
+    return out
+
+
+def monthly_change(key, day, text):
+    previous = day.replace(day=1) - timedelta(days=1)
+    period = previous.strftime("%B %Y")
+    if key == "NAR":
+        if not re.search(r"WASHINGTON\s*\(" + re.escape(stamp(day)) + r"\)", text):
+            return {}
+        section = re.search(rf"{period} National Pending Home Sales (.+?)(?:Regional|$)", text)
+        if not section:
+            return {}
+        match = re.match(r"(\d+(?:\.\d+)?)% (decrease|increase) month-over-month\b", section[1])
+        name = "Pending Home Sales"
+    else:
+        if f"Updated: {day.strftime('%A')}, {stamp(day)}" not in text:
+            return {}
+        match = re.search(r"\(LEI\) for the (?:US|U\.S\.) (declined|increased|rose|fell) by "
+                          rf"(\d+(?:\.\d+)?)% in {period}\b", text, re.I)
+        name = "US Leading Index"
+    if not match:
+        return {}
+    value, movement = match.groups() if key == "NAR" else match.groups()[::-1]
+    sign = "-" if movement.lower() in ("decrease", "declined", "fell") else ""
+    return {(name, "按月"): (sign + value + "%", month(previous))}
+
+
 def parse_html(key, day, doc):
     text = " ".join(" ".join(doc.xpath("//body//text()[not(ancestor::script or ancestor::style)]")).split())
     rows = [" ".join(t.text_content().split()) for t in doc.xpath("//tr")]
     label, out = stamp(day), {}
+    if key in ("NAR", "Conference Board"):
+        return monthly_change(key, day, text)
     if key == "Baker Hughes":
         # Summary count is all US rigs, never the oil-only count or Canada.
         counts = []
@@ -192,6 +252,20 @@ def read_release(key, day):
     if key == "CFTC":
         return url, positions(r.text, day)
     doc = html.fromstring(r.content)
+    if key == "Michigan":
+        from pypdf import PdfReader
+        base = "https://data.sca.isr.umich.edu/"
+        calendar = html.fromstring(get(base + "survey-info.php").content)
+        link = next(a.get("href") for a in calendar.xpath("//a[@href]")
+                    if a.text_content().strip() == f"{day.year} Release Dates"
+                    and re.fullmatch(r"fetchdoc\.php\?docid=\d+", a.get("href")))
+        schedule = PdfReader(io.BytesIO(get(base + link).content)).pages[0].extract_text()
+        return url, michigan(doc, day, schedule)
+    if key == "NAR":
+        link = next(x for x in doc.xpath("//a/@href") if re.fullmatch(
+            r"(?:https://(?:www\.)?nar\.realtor)?/newsroom/pending-home-sales-[a-z0-9-]+/?", x))
+        url = "https://www.nar.realtor" + link if link.startswith("/") else link
+        doc = html.fromstring(get(url).content)
     if key == "BEA":
         path = next(x for x in doc.xpath("//a/@href") if re.fullmatch(
             r"/news/\d{4}/us-international-transactions[-a-z0-9]+", x))
@@ -207,7 +281,7 @@ def supplement(rows, now, previous=()):
     jobs = {}
     for row in rows:
         key = OWNER.get(row.get("e"))
-        if not key or row.get("a") or row.get("unconf") or not row.get("u") or row.get("hol"):
+        if not key or row.get("a") not in (None, "") or row.get("unconf") or not row.get("u") or row.get("hol"):
             continue
         try:
             when = datetime.fromisoformat(row["u"].replace("Z", "+00:00"))
@@ -232,7 +306,7 @@ def supplement(rows, now, previous=()):
                     continue
                 value, ref = observation
                 if ref and key not in ("CFTC", "DOL") and ref != row.get("ref") and not (
-                        key == "KC Fed" and not row.get("ref")):
+                        key in ("KC Fed", "Michigan", "NAR", "Conference Board") and not row.get("ref")):
                     continue
                 row.update(a=value, official=key, src=url, checkedAt=now.astimezone(timezone.utc).isoformat())
                 if ref:

@@ -6,13 +6,13 @@ from pathlib import Path
 import sys
 
 import pandas as pd
-import requests
 
 from .__main__ import MIN_COVERAGE, OUT, SITE, price_day, write_page
 from .checks import run as run_checks
 from .fetch import headlines
 from .news import official_update as update_news
 from .mkt import NY, close_minute, is_trading_day
+from .snapshot_reader import published
 
 
 def validate(data, live, now, require_current):
@@ -55,12 +55,11 @@ def check_files(root, data):
 
 def main(now=None):
     data = json.loads((OUT / "data.json").read_text(encoding="utf-8"))
-    response = requests.get(SITE + "data.json", headers={"Cache-Control": "no-cache"}, timeout=30)
-    response.raise_for_status()
+    live = published(SITE + "data.json", timeout=(3, 12), expected=data)
     if now is None:
         now = pd.Timestamp.now(tz=NY)
     fallback = "--same-close" in sys.argv
-    validate(data, response.json(), now, fallback)
+    validate(data, live, now, fallback)
     check_files(OUT, data)
     # A saved zero-item feed cannot recover by re-rendering alone. Never refresh
     # a same-close price fallback or change the original market timestamps.

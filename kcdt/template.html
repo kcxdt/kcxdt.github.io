@@ -1261,6 +1261,9 @@ const $ = id => document.getElementById(id);
 const f = (x, d=2) => x==null?'—':Number(x).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn = (x, d=1) => x==null?'—':(x>0?'+':'') + f(x,d);
 const cls = x => x>0?'up':x<0?'down':'';
+const volNote=s=>s.vol===0?'（待核實）':!s.volumeProvisional?'':D.volumeReview?.matched?.includes(s.s)?'（日線覆核）':'（初值）';
+const staleDate=s=>!!s.ederr && (!s.edchecked || s.ederr>=s.edchecked);
+const dateLabel=s=>staleDate(s)?(s.econf?'沿用排期，待核實':'沿用預計，待核實'):s.econf?'已排期':'預計';
 const kvol = v => v==null?'—':v>=1e6?f(v/1e6,2)+'M':v>=1e3?f(v/1e3,0)+'K':String(v);
 // 反彈確認: state now vs the rule, kept apart so "否" never reads like the rule text
 function rebound(r){
@@ -1449,7 +1452,7 @@ function intraPaint(t){ const box=$('s-intra'); if(!box) return;
     if(x.vwap!=null){ const vp=q.sess==='reg'?(q.p/x.vwap-1)*100:null;
       L.push(st('VWAP（約）', `${f(x.vwap)}${vp==null?'':` <span class="muted small">現價${vp>=0?'高':'低'}過 ${f(Math.abs(vp),2)}%</span>`}`, `正常時段 5 分鐘線估算，未計開市／收市競價`)) }
     if(x.vol) L.push(st('相對成交量', x.rv!=null?`${f(x.rv,2)} 倍 <span class="muted small">${kvol(x.vol)}</span>`:kvol(x.vol), '5 分鐘線累計（未計競價，比官方全日數少）'+(x.rv!=null?`，對比前 ${x.rvn} 日同一時間`:'')));
-    if(x.volOff) L.push(st(qd===D.asof&&BY[t]?.volumeProvisional?'全日成交量（初值）':'全日成交量（日線）', kvol(x.volOff), `${qd.slice(5)} 日線，包括開市／收市競價`));
+    if(x.volOff) L.push(st(qd===D.asof&&BY[t]?.volumeProvisional?'全日成交量'+volNote(BY[t]):'全日成交量（日線）', kvol(x.volOff), `${qd.slice(5)} 日線，包括開市／收市競價`));
   }
   if(pi>=0) L.push(st('前一交易日高／低', `${f(SD.h[pi])} ／ ${f(SD.l[pi])}`, `${pd} 正常時段 · 收市 ${f(SD.cl[pi])}`));
   box.hidden=!L.length; if(!L.length) return;
@@ -2086,7 +2089,7 @@ DRAW.close = () => {
   const F=D.fng, vix=(D.idx||[]).find(x=>x.n==='VIX');
   const N=READY?S.filter(s=>s.ndx&&s.chg!=null).sort((a,b)=>b.chg-a.chg):[];
   const mv=(L,ttl)=>`<article class="panel"><h3 style="margin-bottom:8px">${ttl}</h3>${!READY?'<p class="muted small">載入緊股票數據…</p>':`<div class="tablewrap"><table><thead><tr><th>代號／公司</th><th class="r">收市</th><th class="r">今日 %</th><th class="r">相對成交</th><th class="r">RS</th></tr></thead><tbody>${L.map(s=>
-    `<tr><td>${tk(s)}${fillTag(s)}<span class="ov-co">${esc(shortN(s.n))}</span></td><td class="r num">${f(s.c)}</td><td class="r num ${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</td><td class="r num">${s.rvol==null?'—':f(s.rvol,1)+' 倍'}</td><td class="r num">${s.rsr??'—'}</td></tr>`).join('')}</tbody></table></div><p class="explain">相對成交 = 今日成交量 ÷ 50 日平均（2 倍即平時兩倍）。${EXP_RS()}</p>`}</article>`;
+    `<tr><td>${tk(s)}${fillTag(s)}<span class="ov-co">${esc(shortN(s.n))}</span></td><td class="r num">${f(s.c)}</td><td class="r num ${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</td><td class="r num">${s.rvol==null?'—':f(s.rvol,1)+' 倍'+volNote(s)}</td><td class="r num">${s.rsr??'—'}</td></tr>`).join('')}</tbody></table></div><p class="explain">相對成交 = 今日成交量 ÷ 50 日平均（2 倍即平時兩倍）。${EXP_RS()}</p>`}</article>`;
   $('v-close').innerHTML = `
     ${sourceLine(['yahoo','nasdaq'],closeStamp)}<header class="cl-head"><h2>收市後分析</h2><span class="muted small">${D.asof}${wdZh(D.asof)} 美股收市 · 網站更新 ${hkFmt(D.built)}（香港時間） · 由收市數據自動整理，唔係建議</span></header>
     <div class="ov-3">
@@ -2236,7 +2239,7 @@ function briefWatch(){ const e=$('wl-alert'); if(!e) return;
   const items=[];
   [...WL.keys()].map(t=>BY[t]).filter(Boolean).forEach(s=>{
     stockChanges(s).filter(c=>c.g==='up'||c.g==='dn').forEach(c=>items.push({o:c.g==='dn'?0:1, h:`${tk(s)} <span class="${c.g==='dn'?'down':'up'}">${c.txt}</span>`}));
-    if(eNext(s)&&(s.edate===t0||s.edate===t1)) items.push({o:2, h:`${tk(s)} ${dayRel(s.edate)}美東 ${s.edate.slice(5)}${wdZh(s.edate)}${ETIME[s.etime]?ETIME[s.etime]:''}出業績${s.econf?'':'（預計日期）'}`});
+    if(eNext(s)&&(s.edate===t0||s.edate===t1)) items.push({o:2, h:`${tk(s)} ${dayRel(s.edate)}美東 ${s.edate.slice(5)}${wdZh(s.edate)}${ETIME[s.etime]?ETIME[s.etime]:''}出業績${staleDate(s)?'（'+dateLabel(s)+'）':s.econf?'':'（預計日期）'}`});
   });
   e.hidden=!items.length;
   e.innerHTML=items.length?`<div class="sechead"><h2 id="h-wla">★ 自選提示</h2><span class="muted small">${D.asof} 收市 · 只計自選清單 · <a href="#watch">自選清單</a></span></div>
@@ -2352,7 +2355,7 @@ const KCWHY={p50:['收市重新企上 50 日線','收市跌穿 50 日線'], x50:
 function kcFlip(s){ const y=yest(s); if(!y||s.fill||s.vol==null||y.vol==null) return null; const a=passKC(y), b=passKC(s); if(a===b) return null;
   return {in:b, why:FA.filter(x=>x[2](y)!==x[2](s)).map(x=>(KCWHY[x[0]]||[`符合「${x[1]}」`,`唔再符合「${x[1]}」`])[b?0:1])} }
 function stockChanges(s){
-  const out=[], k=kcFlip(s), vx=s.rvol>=1.5?`，成交係平均 ${f(s.rvol,1)} 倍`:'';
+  const out=[], k=kcFlip(s), vx=s.rvol>=1.5?`，成交係平均 ${f(s.rvol,1)} 倍${volNote(s)}`:'';
   if(k) out.push({g:k.in?'in':'out', txt:(k.in?'今日新入選：':'今日跌出：')+k.why.join('、')});
   if(s.pd50!=null&&!s.fill&&!s.prevMissing){
     if(!aboveMA(s,50,true)&&aboveMA(s,50)) out.push({g:'up', txt:`收市升穿 50 日線（高過 ${f(s.d50,1)}%${vx}）`});
@@ -2386,7 +2389,7 @@ DRAW.ideas = () => {
   heat();
   svgHeatInit();
   const topN=(arr,k,dir=-1,n=6)=>[...arr].sort((a,b)=>((a[k]??-1e9)-(b[k]??-1e9))*dir).slice(0,n);
-  const sigRows=(title,rows,tag)=>`<tr class="grp"><td colspan="5">${title}</td></tr>`+(rows.length?rows.map(s=>`<tr><td style="white-space:nowrap">${star(s.s)}${tk(s)}${s.ndx?' <span class="muted small">N100</span>':''}</td><td class="r num">${f(s.c)}</td><td class="r num ${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</td><td class="r num muted">${kvol(s.vol)}</td><td class="tag">${tag(s)}</td></tr>`).join(''):'<tr><td colspan="5" class="muted small">今日冇</td></tr>');
+  const sigRows=(title,rows,tag)=>`<tr class="grp"><td colspan="5">${title}</td></tr>`+(rows.length?rows.map(s=>`<tr><td style="white-space:nowrap">${star(s.s)}${tk(s)}${s.ndx?' <span class="muted small">N100</span>':''}</td><td class="r num">${f(s.c)}</td><td class="r num ${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</td><td class="r num muted">${kvol(s.vol)}${volNote(s)}</td><td class="tag">${tag(s)}</td></tr>`).join(''):'<tr><td colspan="5" class="muted small">今日冇</td></tr>');
   $('sigL').innerHTML =
     sigRows('升幅最大', topN(S,'chg'), ()=> '升幅榜') +
     sigRows('創 52 週新高（按升幅）', topN(S.filter(s=>s.nh),'chg'), ()=>'新高') +
@@ -2491,9 +2494,9 @@ const COLS=[
   ['pe','P/E',1,s=>tdn(s.pe,1),s=>s.pe],
   ['fpe','預測 P/E',0,s=>tdn(s.fpe,1),s=>s.fpe],
   ['mcap','市值 (億)',1,s=>tdn(s.mcap==null?null:s.mcap*10,0),s=>s.mcap==null?null:Math.round(s.mcap*10)],
-  ['vol','今日成交',0,s=>`<td class="r num">${kvol(s.vol)}</td>`,s=>s.vol],
-  ['rvol','相對成交',0,s=>tdn(s.rvol,2),s=>s.rvol,'今日成交 ÷ 50 日平均'],
-  ['mvp','MVP',1,s=>`<td title="${s.mvpm} 日收高 · 量 ${sgn(s.mvpv,0)}% · 價 ${sgn(s.mvpp)}%"><span class="mvp m${s.mvp}"></span></td>`,s=>s.mvp,'螞蟻 3 項中咗幾多項'],
+  ['vol','今日成交',0,s=>`<td class="r num">${kvol(s.vol)}${volNote(s)}</td>`,s=>s.vol],
+  ['rvol','相對成交',0,s=>s.rvol==null?tdn(null):`<td class="r num">${f(s.rvol,2)}${volNote(s)}</td>`,s=>s.rvol,'今日成交 ÷ 50 日平均'],
+  ['mvp','MVP',1,s=>`<td title="${s.mvpm} 日收高 · 量 ${sgn(s.mvpv,0)}% · 價 ${sgn(s.mvpp)}%"><span class="mvp m${s.mvp}"></span>${volNote(s)}</td>`,s=>s.mvp,'螞蟻 3 項中咗幾多項'],
   ['tt','趨勢',1,s=>`<td>${ttbar(s.tt)}</td>`,s=>s.tt,'趨勢模板 5 項中咗幾多項'],
   ['edate','下次業績（美東）',1,s=>`<td class="num small" style="white-space:nowrap">${edtxt(s)}</td>`,s=>edcsv(s),'美東日期＋盤前／盤後；包括已排期、來源預計及待確認日期'],
   ['erep','上次業績（美東）',0,s=>`<td class="num small" style="white-space:nowrap">${eltxt(s)}</td>`,s=>eLast(s)||'','已確認公布嘅日子；預計日過咗但未確認會註明'],
@@ -3365,6 +3368,8 @@ DRAW.about = () => {
   const closeIssues=[['缺當日收市',S.filter(s=>s.fill)],['缺前收',S.filter(s=>s.prevMissing)],['來源報成交量 0，待核實',S.filter(s=>!s.fill&&s.vol===0)]]
     .filter(([,items])=>items.length).map(([label,items])=>spill(1,`${items.length} 隻${label}`)+
       `<div class="small muted">${items.map(s=>tk(s)+(s.fill?` · ${esc(s.closeReason||'缺當日報價')} · 上次有價 ${esc(s.pxd||'待核實')}`:` · 當日報價 ${D.asof}`)).join('、')}</div>`).join('');
+  const retryDates=ed.filter(staleDate).length;
+  const dateNotice=[past&&`${past} 隻預計日已過`,retryDates&&`${nfmt(retryDates)} 隻沿用日期`,D.earnStatus?.unavailable?'Nasdaq 日曆暫時未能連線':D.earnStatus?.missingDays&&`日曆有 ${D.earnStatus.missingDays} 日未核實`].filter(Boolean);
   const sec=D.secStatus;
   const quarterGaps={mismatch:['EPS 季度不符',s=>epsIssue(s)==='EPS 季度不符'],undated:['EPS 比較季度待核實',s=>epsIssue(s)==='EPS 季度待核實'],missing:['缺 EPS 同期數字',s=>!s.eqv]};
   const missingField=(s,k)=>quarterGaps[k]?quarterGaps[k][1](s):s[k]==null;
@@ -3375,9 +3380,9 @@ DRAW.about = () => {
   const secProgress=sec?.remaining!=null ? `<div class="small">上次 SEC 核對 ${sec.pending} 隻待補 → 已齊 ${sec.complete} 隻 → 當時餘 ${sec.remaining} 隻（其中 ${sec.partial} 隻部分齊）<br>該輪 SEC 公司財報查詢：${sec.checked} 次</div>` : '';
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
-    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 下載範圍成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
+    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 下載範圍成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻。收市後另查 ${D.volumeReview?.checked?.length||0} 隻，${D.volumeReview?.matched?.length||0} 隻同日線吻合，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
     ['營收／EPS（基本面）',D.edgarDirectory?'SEC EDGAR、Yahoo Finance':D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`目前 ${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
-    ['業績日','SEC EDGAR、Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, past?spill(1,`${past} 隻預計日已過，待核實`)+`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:spill(0,'正常')],
+    ['業績日','SEC EDGAR、Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, dateNotice.length?spill(1,dateNotice.join(' · ')+'，待核實')+(past?`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:''):spill(0,'正常')],
     ['美國經濟數據',econSources().map(k=>sourceLinks[k][0]).join('、')||'待核實',econStamp(),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc||D.econ_retained?spill(1,[D.econ_retained&&`沿用 ${D.econ_retained} 項`,late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
     ['市場新聞',newsSources().map(k=>newsProviders[k]).join('、'),hkFmt(D.news_t),`${(D.news||[]).length} 條`, newsState()?spill(D.news?.length?1:2,newsState()):spill(0,'正常')],
     ['盤前需知','Yahoo Finance（延遲報價）、US Treasury、Nasdaq','<span id="ab-pm-t">讀取中…</span>','美股交易日紐約時間約 05:50 整理一次 · <span id="ab-pm">讀取中…</span>','<span id="ab-pm-st"></span>'],
@@ -3455,10 +3460,10 @@ const eDone = s => { if(s.edts) return Date.now() >= s.edts*1000; const n=nyNow(
 const eNext = s => !!s.edate && (!s.erep || s.edate>s.erep) && !eDone(s);
 const eLast = s => s.erep || null;
 const eWas = s => { if(eNext(s)) return null; const d=s.edate||s.eold; return d && !(s.erep && s.erep>=d) ? d : null };
-const edcsv = s => eNext(s) ? [s.edate+(s.edend?' 至 '+s.edend:''), ETIME[s.etime]||'時段待定', s.econf?'已排期':'預計'].join(' · ')
+const edcsv = s => eNext(s) ? [s.edate+(s.edend?' 至 '+s.edend:''), ETIME[s.etime]||'時段待定', dateLabel(s)].join(' · ')
   : eWas(s)?'已到預定時段 · 待核實公布':s.emonth && s.emonth>=ymd(nyNow()).slice(0,7)?`約 ${s.emonth} · 按去年同季推算`:'下次日期待確認';
 const hkAfterClose = d => new Date(Date.parse(d+'T12:00:00Z')+864e5).toISOString().slice(5,10);
-const edtxt = s => esc(edcsv(s))+(eNext(s) && s.edts?`<div class="muted small">香港 ${hkFmt(new Date(s.edts*1000).toISOString())} · 來源排期</div>`:eNext(s) && s.etime==='amc'?`<div class="muted small">香港 ${hkAfterClose(s.edate)} 凌晨／早上</div>`:'')+(s.ederr?`<div class="muted small">來源待更新 · 最後核對 ${esc(s.edchecked||'未有')}</div>`:'');
+const edtxt = s => esc(edcsv(s))+(eNext(s) && s.edts?`<div class="muted small">香港 ${hkFmt(new Date(s.edts*1000).toISOString())} · 來源排期</div>`:eNext(s) && s.etime==='amc'?`<div class="muted small">香港 ${hkAfterClose(s.edate)} 凌晨／早上</div>`:'')+(staleDate(s)?`<div class="muted small">來源待更新 · 最後核對 ${esc(s.edchecked||'未有')}</div>`:'');
 const earningsCell = s => edtxt(s)+(s.erep?`<div class="muted small">上次已公布 · ${esc(s.erep.slice(5))} 美東${s.lastSession?' '+(ETIME[s.lastSession]||''):''}${s.lastSession==='amc'?`（香港 ${hkAfterClose(s.erep)}）`:''}</div>`:'');
 const eltxt = (s, full) => { const l=eLast(s), w=eWas(s), d=x=>full?x:x.slice(5);
   return [l?d(l):'', w?`<span title="原本預計呢日出業績，日子過咗但未確認已經公布">${d(w)} <span class="muted">預計日已過，未確認</span></span>`:''].filter(Boolean).join(' · ') || '<span class="muted">未知</span>' };
@@ -3486,7 +3491,7 @@ function earnings(){
   const days={}; rows.forEach(s=>(days[s.edate]=days[s.edate]||[]).push(s));
   $('earnlist').innerHTML = Object.keys(days).sort().map(d=>{
     const dd=new Date(d+'T12:00:00'), list=days[d].sort((a,b)=>((ETORD[a.etime]??2)-(ETORD[b.etime]??2))||cap(b)-cap(a));
-    return `<div class="panel eday"><h3><span class="num">${d.slice(5)}</span><span class="muted small">星期${WD[dd.getDay()]} · ${list.length} 隻</span></h3><div class="tablewrap"><table class="cen" data-sort="earn"><thead><tr><th class="frz">代號</th><th data-first="1">時間</th><th>公司</th><th class="r">收市</th><th class="r">RS</th><th>趨勢</th><th class="r">營收增長 %</th><th class="r" title="GAAP，最近一季對去年同季">EPS 增長 %</th><th class="r">市值 (億)</th></tr></thead><tbody>${list.map(s=>`<tr><td class="frz">${tk(s)}</td><td class="small" style="white-space:nowrap" data-v="${ETORD[s.etime]??2}">${s.edend?`預計 ${s.edate.slice(5)} 至 ${s.edend.slice(5)}`:ETIME[s.etime]||'<span class="muted">時段待定</span>'}<br><span class="muted">${s.econf?'已排期':'預計'}</span></td><td class="small cname" title="${esc(s.n||'')}">${esc(shortN(s.n))}</td><td class="r num">${f(s.c)}</td><td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span></td><td>${ttbar(s.tt)}</td>${pcell(s.sq)}${epsCell(s)}<td class="r num">${cap(s)?f(cap(s)*10,0):'—'}</td></tr>`).join('')}</tbody></table></div></div>`;
+    return `<div class="panel eday"><h3><span class="num">${d.slice(5)}</span><span class="muted small">星期${WD[dd.getDay()]} · ${list.length} 隻</span></h3><div class="tablewrap"><table class="cen" data-sort="earn"><thead><tr><th class="frz">代號</th><th data-first="1">時間</th><th>公司</th><th class="r">收市</th><th class="r">RS</th><th>趨勢</th><th class="r">營收增長 %</th><th class="r" title="GAAP，最近一季對去年同季">EPS 增長 %</th><th class="r">市值 (億)</th></tr></thead><tbody>${list.map(s=>`<tr><td class="frz">${tk(s)}</td><td class="small" style="white-space:nowrap" data-v="${ETORD[s.etime]??2}">${s.edend?`預計 ${s.edate.slice(5)} 至 ${s.edend.slice(5)}`:ETIME[s.etime]||'<span class="muted">時段待定</span>'}<br><span class="muted">${dateLabel(s)}</span></td><td class="small cname" title="${esc(s.n||'')}">${esc(shortN(s.n))}</td><td class="r num">${f(s.c)}</td><td class="r"><span class="rs" style="color:${rsColor(s.rsr)}">${s.rsr??'—'}</span></td><td>${ttbar(s.tt)}</td>${pcell(s.sq)}${epsCell(s)}<td class="r num">${cap(s)?f(cap(s)*10,0):'—'}</td></tr>`).join('')}</tbody></table></div></div>`;
   }).join('') || '<div class="panel muted">未來兩星期冇呢組股票出業績。</div>';
   sortApply('earn');
 }
@@ -4024,6 +4029,10 @@ async function jReload(){ const ctx=account('trades');
   loadErr('j-err', J_ERR, '交易紀錄讀取唔到（可能係網絡問題）。你嘅紀錄仲喺雲端，冇唔見；撳重試再讀一次。未讀到之前唔好匯入。', jReload);
   jCount(); jRender(); if(J_ERR){ $('j-empty').hidden=true; $('j-count').hidden=true }
   await joLoad() }
+// A slow write must not reset a draft edited or opened while the save was pending.
+function journalDraft(){
+  return JSON.stringify([jEdit,Array.from(new FormData($('jf'))),jFills,jShots,jSessionManual]);
+}
 let journalLoading=true, journalSaving=null;
 function jSaveState(loading=journalLoading){
   journalLoading=loading;
@@ -4340,7 +4349,7 @@ DRAW.journal = () => {
         mkt:F.mkt.value, side:F.side.value, cm:F.mkt.value==='fut'?F.cm.value.trim():'', mult:F.mkt.value==='fut'?num(F.mult.value):null,
         open:F.open.value, manualSession:jSessionManual, osess:F.osess.value, otime:F.otime.value, close:F.close.value||null, ctime:F.ctime.value, tz:$('j-tz').value,
         buy:num(F.buy.value), sell:num(F.sell.value), qty:num(F.qty.value), fee:num(F.fee.value)||0, tp:num(F.tp.value), sl:num(F.sl.value), risk:num(F.risk.value),
-        strat:F.strat.value.trim(), mood:F.mood.value.trim(), why_in:F.why_in.value, why_out:F.why_out.value, review:F.review.value, shots:jShots, fills, upd:Date.now() };
+        strat:F.strat.value.trim(), mood:F.mood.value.trim(), why_in:F.why_in.value, why_out:F.why_out.value, review:F.review.value, shots:[...jShots], fills, upd:Date.now() };
       const old=jEdit&&TR.find(x=>x.id===jEdit); if(old&&old.pbuy!=null){ t.pbuy=old.pbuy; t.pqty=old.pqty??null }
       jSideInfo(); if(jSideNeed){ if(!($('j-sok')&&$('j-sok').checked)){ jMsg(`${t.sym} 係反向 ETF：買入佢請揀 Long 做多；真係沽空就剔「我真係沽空」先儲`); $('j-sideinfo').scrollIntoView({block:'center'}); return } t.sideok=true }
       if(t.mkt==='fut'){
@@ -4351,7 +4360,7 @@ DRAW.journal = () => {
       if(fills.length&&!t.close) t.sell=null; // the form previews the partial exit average
       const problem=jProblem(t); if(problem){ jMsg(problem); return }
       if(!jEdit && TR.length>=J_MAX){ jMsg(`已經儲咗 ${J_MAX.toLocaleString('en-US')} 單（上限）。請先「下載完整備份」，再刪走啲舊紀錄。`); return }
-      journalSaving=ctx; jSaveState();
+      const draft=journalDraft(); journalSaving=ctx; jSaveState();
       try{
         try{ await ctx.put('trades', t) }catch(_){
           if(ctx.valid()) jMsg(DB===LocalDB?'儲唔到：瀏覽器空間滿咗，試下刪走啲截圖':'儲唔到：網絡或者截圖太大，遲啲再試');
@@ -4359,6 +4368,7 @@ DRAW.journal = () => {
         }
         await joAuto(t); if(!ctx.valid()) return;
         await jReload(); if(!ctx.valid()) return;
+        if(draft!==journalDraft()){ jMsg(`${t.sym} 已儲存，保留咗之後嘅輸入`); return }
         jReset(); jMsg(t.plan?'已儲存交易計劃':'已儲存');
       }finally{
         if(journalSaving===ctx){ journalSaving=null; jSaveState() }
@@ -4456,7 +4466,7 @@ function showStock(t, from){
   if(kcHistory(s.s)) $('s-sec').append(' · '+kcHistory(s.s));
   drawPeers(s); livePaint(); liveSoon();
   $('s-pxlab').textContent=s.fill?`最後核實收市 · ${s.pxd||'日期待核實'}（美東）`:`上個交易日收市 · ${D.asof.slice(5)}（美東）`; $('s-px').textContent=f(s.c); $('s-chg').innerHTML=`<span class="${cls(s.chg)}">${s.chg==null?'—':sgn(s.chg,2)+'%'}</span> <span class="muted small">${s.prevMissing?'上個交易日缺收市價':'對再上一日收市'}</span>`;
-  const tags=[s.ndx?'Nasdaq-100':null, passKC(s)?'符合 KC 條件':null, s.nh?'今日創 52 週新高':null, s.nl?'今日創 52 週新低':null, s.mvp===3?'MVP 3/3':null, eNext(s)?`下次業績 ${edtxt(s)}`:null, s.secQuarter?secSummary(s):fStale(s)?`<span title="${s.erep} 出咗業績，數據仲係截至 ${s.qend||'?'} 嗰季，最後成功擷取 ${s.fts}" style="color:var(--warm)">業績後待更新：營收／EPS 仲係上一季</span>`:epsIssue(s)||null,
+  const tags=[s.ndx?'Nasdaq-100':null, passKC(s)?'符合 KC 條件':null, s.nh?'今日創 52 週新高':null, s.nl?'今日創 52 週新低':null, s.mvp===3?'MVP 3/3'+volNote(s):null, eNext(s)?`下次業績 ${edtxt(s)}`:null, s.secQuarter?secSummary(s):fStale(s)?`<span title="${s.erep} 出咗業績，數據仲係截至 ${s.qend||'?'} 嗰季，最後成功擷取 ${s.fts}" style="color:var(--warm)">業績後待更新：營收／EPS 仲係上一季</span>`:epsIssue(s)||null,
     s.closeReason?esc(s.closeReason):s.listingReview?'交易所名冊未見代號 · 停牌或轉碼待查':null,
     s.fill?`<span title="今日升跌、成交量同新高新低唔計呢隻">冇 ${D.asof} 報價，用 ${s.pxd||'之前'} 收市價補</span>`:null].filter(Boolean);
   if(s.reportSource) tags.push(`<a href="${esc(s.reportSource)}" target="_blank" rel="noopener">公司已公布業績 ↗</a>`);
@@ -4472,7 +4482,7 @@ function showStock(t, from){
     stat('距 50 日線', `<span class="${cls(s.d50)}">${sgn(s.d50)}%</span>`), stat('距 200 日線', `<span class="${cls(s.d200)}">${sgn(s.d200)}%</span>`),
     stat('1 個月', `<span class="${cls(s.r21)}">${sgn(s.r21)}%</span>`), stat('3 個月', `<span class="${cls(s.r63)}">${sgn(s.r63)}%</span>`),
     stat('6 個月', `<span class="${cls(s.r126)}">${sgn(s.r126)}%</span>`), stat('1 年', `<span class="${cls(s.r252)}">${sgn(s.r252)}%</span>`),
-    stat('成交量 / 50 日平均', `${s.vol===0?'0（待核實）':kvol(s.vol)+(s.volumeProvisional?'（初值）':'')} / ${kvol(s.av)}`), stat('市值', s.mcap!=null?f(s.mcap*10,0)+' 億美元':'—'),
+    stat('成交量 / 50 日平均', `${s.vol===0?'0（待核實）':kvol(s.vol)+volNote(s)} / ${kvol(s.av)}`), stat('市值', s.mcap!=null?f(s.mcap*10,0)+' 億美元':'—'),
     stat('P/E（往績 / 預測）', `${s.pe!=null?f(s.pe,1):'—'} / ${s.fpe!=null?f(s.fpe,1):'—'}`), stat('Beta', f(s.beta,2)+(s.betaDays?`<br><small>本站計算 · 標普 500 · 近一年 ${s.betaDays} 個同步日回報</small>`:'')),
     stat('營收增長（季，按年）', s.sq!=null?sgn(s.sq)+'%':'—'),
     stat('EPS 增長（季，按年，GAAP）', epsTxt(s)==null?'—':`<span class="${epsSign(s)?(['轉盈','虧損收窄'].includes(epsSign(s))?'up':'down'):cls(s.eq)}">${epsTxt(s)}${epsSign(s)?'':'%'}</span>${warnMark(s)}`
@@ -4499,7 +4509,7 @@ function showStock(t, from){
   $('s-tt').innerHTML='<li class="muted small">載入緊…</li>';
   $('s-mvp').innerHTML=[
     [s.mvpm>=10, `有 10 日或以上收高（${s.mvpm} 日）`],
-    [s.volumePass??(s.mvpv!=null&&s.mvpv>=20), `成交量比之前 15 日多 20% 或以上（${sgn(s.mvpv,0)}%）`],
+    [s.volumePass??(s.mvpv!=null&&s.mvpv>=20), `成交量比之前 15 日多 20% 或以上（${sgn(s.mvpv,0)}%）${volNote(s)}`],
     [s.pricePass??(s.mvpp!=null&&s.mvpp>=20), `股價升 20% 或以上（${sgn(s.mvpp)}%）`],
   ].map(([b,l])=>`<li>${ok(b)}<span>${l}</span></li>`).join('');
   SD=null; window.SDX=null;
@@ -4702,6 +4712,9 @@ const sourceLinks = {
   Census:['Census','https://www.census.gov/construction/nrc/current/'],
   'KC Fed':['KC Fed','https://www.kansascityfed.org/surveys/manufacturing-survey/'],
   'Philly Fed':['Philly Fed','https://www.philadelphiafed.org/surveys-and-data/regional-economic-analysis'],
+  Michigan:['Michigan','https://www.sca.isr.umich.edu/'],
+  NAR:['NAR','https://www.nar.realtor/research-and-statistics/housing-statistics/pending-home-sales'],
+  'Conference Board':['Conference Board','https://www.conference-board.org/topics/us-leading-indicators/'],
   'Baker Hughes':['Baker Hughes Rig Count','https://rigcount.bakerhughes.com/'],
   CFTC:['CFTC','https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm'],
   EIA:['EIA','https://ir.eia.gov/ngs/ngs.html'],
