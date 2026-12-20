@@ -34,7 +34,20 @@ def apply_live_results(data):
 
 
 def collect(data):
-    """Only the small public feed delta travels between the two jobs."""
+    """The optional check runs alongside the feeds, never in the close workflow."""
+    from concurrent.futures import ThreadPoolExecutor
+    from .volume import review
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(review, data, pd.Timestamp.now(tz="America/New_York"))
+        batch = collect_feeds(data)
+        try:
+            batch["volume"] = job.result()
+        except Exception as exc:
+            print("Follow-up volume review deferred:", type(exc).__name__)
+        return batch
+
+
+def collect_feeds(data):
     from .agency import save_calendar
     before = {key: data.get(key) for key in ("built", "asof", "econ_t", "econ_checked", "news_checked", "pm_t")}
     before["earn_t"] = (data.get("earn_live") or {}).get("t")
@@ -61,7 +74,8 @@ def merge_feed(data, batch):
     base, feed = batch["base"], batch["feed"]
     if not base.get("built") or any(data.get(k) != base[k] for k in ("built", "asof")):
         return False
-    changed = False
+    from .volume import merge_review
+    changed = merge_review(data, batch.get("volume"))
     for fields in (("econ", "econ_t", "econ_checked", "econ_retained"), ("news", "news_t", "news_checked")):
         check = fields[2]
         if check == "econ_checked" and any(data.get(k) != base[k] for k in ("econ_t", "pm_t")):

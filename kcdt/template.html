@@ -1261,7 +1261,7 @@ const $ = id => document.getElementById(id);
 const f = (x, d=2) => x==null?'—':Number(x).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn = (x, d=1) => x==null?'—':(x>0?'+':'') + f(x,d);
 const cls = x => x>0?'up':x<0?'down':'';
-const volNote=s=>s.vol===0?'（待核實）':s.volumeProvisional?'（初值）':'';
+const volNote=s=>s.vol===0?'（待核實）':!s.volumeProvisional?'':D.volumeReview?.matched?.includes(s.s)?'（日線覆核）':'（初值）';
 const staleDate=s=>!!s.ederr && (!s.edchecked || s.ederr>=s.edchecked);
 const dateLabel=s=>staleDate(s)?(s.econf?'沿用排期，待核實':'沿用預計，待核實'):s.econf?'已排期':'預計';
 const kvol = v => v==null?'—':v>=1e6?f(v/1e6,2)+'M':v>=1e3?f(v/1e3,0)+'K':String(v);
@@ -1452,7 +1452,7 @@ function intraPaint(t){ const box=$('s-intra'); if(!box) return;
     if(x.vwap!=null){ const vp=q.sess==='reg'?(q.p/x.vwap-1)*100:null;
       L.push(st('VWAP（約）', `${f(x.vwap)}${vp==null?'':` <span class="muted small">現價${vp>=0?'高':'低'}過 ${f(Math.abs(vp),2)}%</span>`}`, `正常時段 5 分鐘線估算，未計開市／收市競價`)) }
     if(x.vol) L.push(st('相對成交量', x.rv!=null?`${f(x.rv,2)} 倍 <span class="muted small">${kvol(x.vol)}</span>`:kvol(x.vol), '5 分鐘線累計（未計競價，比官方全日數少）'+(x.rv!=null?`，對比前 ${x.rvn} 日同一時間`:'')));
-    if(x.volOff) L.push(st(qd===D.asof&&BY[t]?.volumeProvisional?'全日成交量（初值）':'全日成交量（日線）', kvol(x.volOff), `${qd.slice(5)} 日線，包括開市／收市競價`));
+    if(x.volOff) L.push(st(qd===D.asof&&BY[t]?.volumeProvisional?'全日成交量'+volNote(BY[t]):'全日成交量（日線）', kvol(x.volOff), `${qd.slice(5)} 日線，包括開市／收市競價`));
   }
   if(pi>=0) L.push(st('前一交易日高／低', `${f(SD.h[pi])} ／ ${f(SD.l[pi])}`, `${pd} 正常時段 · 收市 ${f(SD.cl[pi])}`));
   box.hidden=!L.length; if(!L.length) return;
@@ -3380,7 +3380,7 @@ DRAW.about = () => {
   const secProgress=sec?.remaining!=null ? `<div class="small">上次 SEC 核對 ${sec.pending} 隻待補 → 已齊 ${sec.complete} 隻 → 當時餘 ${sec.remaining} 隻（其中 ${sec.partial} 隻部分齊）<br>該輪 SEC 公司財報查詢：${sec.checked} 次</div>` : '';
   const calendarIssues=E.filter(e=>e.state==='late').map(e=>`<div class="small muted">${esc(e.e)}${e.per?' · '+esc(e.per):''}${e.ref?' · '+esc(e.ref):''} · 預定 ${hkFmt(e.u)} · ${econCheck(e)}</div>`).join('');
   const rows=[
-    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 下載範圍成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
+    ['價格、指數、市場寬度','Yahoo Finance、Nasdaq（缺價核對）',hkFmt(D.built),`${n.toLocaleString('en-US')} 隻股票，價格截至 ${D.asof} 收市`+(D.volumeStatus?` · 下載範圍成交量覆核 ${D.volumeStatus.checked}／${D.volumeStatus.total} 隻，更新 ${D.volumeStatus.revised} 隻。收市後另查 ${D.volumeReview?.checked?.length||0} 隻，${D.volumeReview?.matched?.length||0} 隻同日線吻合，其餘未核實保留初值`:''), stale?spill(2,'過期'):!$('stale').hidden?spill(1,'收市更新中'):closeIssues||spill(0,'正常')],
     ['營收／EPS（基本面）',D.edgarDirectory?'SEC EDGAR、Yahoo Finance':D.secStatus?'Nasdaq、Yahoo Finance、SEC EDGAR':'Nasdaq、Yahoo Finance',fNew?`最新 ${fNew}，最舊 ${FTS[0]}`:'—',`共 ${nfmt(n)} 隻：${fcovTxt}。以下可展開睇缺資料嘅股票（同一隻可以欠多項）：${gaps}· 選股器範圍內嘅股票每 7 日、其餘每 21 日輪流更新（新加入嘅會喺之後幾個交易日逐步補齊），剛出業績同新符合 KC 條件嘅優先`, secProgress+(old?spill(1,`目前 ${old} 隻待新季數據`)+' <a class="small" href="#screener" id="ab-stale">喺選股器睇</a>'+`<div class="small muted">${oldNew} 隻近 7 日公布，${old-oldNew} 隻已等超過 7 日。下方名單列出資料季度同上次擷取日期${D.secStatus?.unavailable?'。今次 SEC 連線未完成，已保留核實紀錄':''}</div>`:spill(0,'正常'))],
     ['業績日','SEC EDGAR、Nasdaq 業績日曆、Yahoo Finance（公司已定＝已排期，其餘＝預計）',hkFmt(D.built),`美東日期＋盤前／盤後 · ${nfmt(ed.length)} 隻有下次日期，${nfmt(conf)} 隻已排期`, dateNotice.length?spill(1,dateNotice.join(' · ')+'，待核實')+(past?`<div class="small muted">已到預定時段，暫未確認公布 · ${waiting.map(tk).join('、')}</div>`:''):spill(0,'正常')],
     ['美國經濟數據',econSources().map(k=>sourceLinks[k][0]).join('、')||'待核實',econStamp(),`${econRange()} · ${E.length} 項${uncNext?` · 下星期有 ${uncNext} 項要到下星期一先分得出按月定按年（對照來源只出當週）`:''}`, late||unc||D.econ_retained?spill(1,[D.econ_retained&&`沿用 ${D.econ_retained} 項`,late&&`${late} 項實際值待核實`,unc&&`${unc} 項按月／按年未確認`].filter(Boolean).join('，'))+calendarIssues:spill(0,'正常')],
@@ -4482,7 +4482,7 @@ function showStock(t, from){
     stat('距 50 日線', `<span class="${cls(s.d50)}">${sgn(s.d50)}%</span>`), stat('距 200 日線', `<span class="${cls(s.d200)}">${sgn(s.d200)}%</span>`),
     stat('1 個月', `<span class="${cls(s.r21)}">${sgn(s.r21)}%</span>`), stat('3 個月', `<span class="${cls(s.r63)}">${sgn(s.r63)}%</span>`),
     stat('6 個月', `<span class="${cls(s.r126)}">${sgn(s.r126)}%</span>`), stat('1 年', `<span class="${cls(s.r252)}">${sgn(s.r252)}%</span>`),
-    stat('成交量 / 50 日平均', `${s.vol===0?'0（待核實）':kvol(s.vol)+(s.volumeProvisional?'（初值）':'')} / ${kvol(s.av)}`), stat('市值', s.mcap!=null?f(s.mcap*10,0)+' 億美元':'—'),
+    stat('成交量 / 50 日平均', `${s.vol===0?'0（待核實）':kvol(s.vol)+volNote(s)} / ${kvol(s.av)}`), stat('市值', s.mcap!=null?f(s.mcap*10,0)+' 億美元':'—'),
     stat('P/E（往績 / 預測）', `${s.pe!=null?f(s.pe,1):'—'} / ${s.fpe!=null?f(s.fpe,1):'—'}`), stat('Beta', f(s.beta,2)+(s.betaDays?`<br><small>本站計算 · 標普 500 · 近一年 ${s.betaDays} 個同步日回報</small>`:'')),
     stat('營收增長（季，按年）', s.sq!=null?sgn(s.sq)+'%':'—'),
     stat('EPS 增長（季，按年，GAAP）', epsTxt(s)==null?'—':`<span class="${epsSign(s)?(['轉盈','虧損收窄'].includes(epsSign(s))?'up':'down'):cls(s.eq)}">${epsTxt(s)}${epsSign(s)?'':'%'}</span>${warnMark(s)}`
@@ -4712,6 +4712,9 @@ const sourceLinks = {
   Census:['Census','https://www.census.gov/construction/nrc/current/'],
   'KC Fed':['KC Fed','https://www.kansascityfed.org/surveys/manufacturing-survey/'],
   'Philly Fed':['Philly Fed','https://www.philadelphiafed.org/surveys-and-data/regional-economic-analysis'],
+  Michigan:['Michigan','https://www.sca.isr.umich.edu/'],
+  NAR:['NAR','https://www.nar.realtor/research-and-statistics/housing-statistics/pending-home-sales'],
+  'Conference Board':['Conference Board','https://www.conference-board.org/topics/us-leading-indicators/'],
   'Baker Hughes':['Baker Hughes Rig Count','https://rigcount.bakerhughes.com/'],
   CFTC:['CFTC','https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm'],
   EIA:['EIA','https://ir.eia.gov/ngs/ngs.html'],

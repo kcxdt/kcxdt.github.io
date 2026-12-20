@@ -82,8 +82,31 @@ def complete_bars(bars, minute):
     five = five[groups.Close.count() == 5]
     if bars is None or bars.empty:
         return five
-    main = valid_bars(bars[fields])
+    main = valid_bars(bars[fields]).copy()
+    # If only volume was absent, require the minute roll-up to match the original OHLC range and close.
+    volume = five.reindex(main.index)
+    matching = (main[fields[:3]] == volume[fields[:3]]).all(axis=1)
+    main.loc[matching, "Volume"] = main.Volume.fillna(volume.Volume)[matching]
     return pd.concat([main, five[~five.index.isin(main.index)]]).sort_index()
+
+
+def repair_window(bars, retry):
+    """Only take absent five-minute bars from a second range with matching overlap."""
+    if retry is None or retry.empty:
+        return bars
+    fields = ["High", "Low", "Close", "Volume"]
+    primary = valid_bars(bars[fields])
+    primary = primary[~primary.index.duplicated(keep="last")].sort_index()
+    other = valid_bars(retry[fields].tz_convert(primary.index.tz)).dropna()
+    other = other[~other.index.duplicated(keep=False)]
+    # Anchor each gap to a shared neighbouring candle to reject rollover mismatches.
+    anchor = primary.index.intersection(other.index)
+    same = (primary.loc[anchor, fields[:3]] == other.loc[anchor, fields[:3]]).all(axis=1)
+    near = anchor[same]
+    step = pd.Timedelta(minutes=5)
+    add = other[other.index.isin(near + step) | other.index.isin(near - step)]
+    add = add[~add.index.isin(primary.index)]
+    return pd.concat([primary, add]).sort_index()
 
 
 def confirm_ranges(result, bars, coarse):
@@ -138,7 +161,7 @@ def update(data, now=None, *, previous_url=None):
         from .premarket import _yf_bars
         bars = _yf_bars(["NQ=F"], "5d", "5m", True).get("NQ=F")
         result = snapshot(bars, now) if bars is not None and not bars.empty else None
-        if not result or result["gaps"]:
+        if not result or result["gaps"] or "vwap" not in (result.get("today") or {}):
             try:
                 minute = _yf_bars(["NQ=F"], "5d", "1m", True).get("NQ=F")
                 if minute is not None and not minute.empty:
@@ -148,6 +171,16 @@ def update(data, now=None, *, previous_url=None):
                         result = candidate
             except Exception as error:
                 print("NQ minute fallback unavailable:", type(error).__name__)
+        if result and result["gaps"]:
+            try:
+                extra = _yf_bars(["NQ=F"], "1mo", "5m", True).get("NQ=F")
+                merged = repair_window(bars, extra)
+                candidate = snapshot(merged, now)
+                if candidate and candidate["day"] == result["day"] and candidate["at"] >= result["at"] and (
+                        sum(candidate["gaps"].values()) < sum(result["gaps"].values())):
+                    result, bars = candidate, merged
+            except Exception as error:
+                print("NQ gap retry deferred:", type(error).__name__)
         if (result and any(result["gaps"].get(k) for k in ("overnight", "pre"))
                 and pd.Timestamp(result["at"]) >= pd.Timestamp(result["day"] + " 09:30", tz=NY)):
             try:
@@ -162,6 +195,10 @@ def update(data, now=None, *, previous_url=None):
                     if seen and old[key]["low"] <= seen["low"] <= seen["high"] <= old[key]["high"]:
                         result[key] = old[key]
                         result["partial"].pop(key, None)
+        if result and result["at"] == old.get("at") and any(
+                (old.get(k) or {}).get("vwap") is not None and (result.get(k) or {}).get("vwap") is None
+                for k in ("today", "pre", "prior", "overnight")):
+            return
         if result and (result["at"] > old.get("at", "") or
                        (result["at"] == old.get("at") and
                         sum(result["gaps"].values()) <= sum(old.get("gaps", {}).values()))):

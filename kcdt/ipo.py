@@ -108,6 +108,12 @@ def load_listings(cache, today, published_url=None):
         if old.get(file):
             for s in state[file].keys() - old[file].keys():
                 recent[s] = today.isoformat()
+    # A directory may already contain a security before its scheduled pricing day.
+    # Keep looking for an actual first quote even after an unconfirmed schedule expires.
+    for ticker, pair in old.get("upcoming", {}).items():
+        if (ticker in names and isinstance(pair, list) and len(pair) == 2 and isinstance(pair[1], str)
+                and (today - timedelta(days=14)).isoformat() <= pair[1] <= today.isoformat()):
+            recent.setdefault(ticker, today.isoformat())
     offers = {s: v for s, v in old.get("offers", {}).items() if s in recent and s in names and v["name"] == names[s]}
     upcoming = dict(old.get("upcoming", {}))
     verified = []
@@ -146,7 +152,10 @@ def load_listings(cache, today, published_url=None):
                     verified.append(prefix)
         except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
             print(f"IPO calendar {month}: {exc}")
-    upcoming = {s: v for s, v in upcoming.items() if v[1] >= today.isoformat()}
+    upcoming = {s: v for s, v in upcoming.items() if v[1] >= today.isoformat() and s not in offers}
+    for ticker, pair in upcoming.items():
+        if ticker in names and pair[1] == today.isoformat():
+            recent.setdefault(ticker, today.isoformat())
     status = dict(checked=today.isoformat(), months=verified)
     if published_url:
         first = today.replace(day=1)
@@ -179,14 +188,19 @@ def searchable(px, stocks, special, sources):
     sessions = close["^GSPC"].dropna().index
     ranked = {row["s"] for row in stocks} | set(special)
     result = {s: {"n": v[0], "expected": v[1]} for s, v in upcoming.items() if s not in ranked}
-    extra = sorted((names.keys() & recent.keys()) - set(close.columns) - ranked)
+    # A column of all NaNs from the broad download is still a missing quote.
+    absent = {s for s in (names.keys() & recent.keys()) - ranked
+              if s not in close or not close[s].notna().any()}
+    extra = sorted(absent)
     for start in range(0, len(extra), 60):
         try:
             quotes = _download(extra[start:start + 60], "2y", threads=True)
-            close = close.join(quotes["Close"], how="left")
+            quoted = quotes["Close"].reindex(sessions)
+            close = pd.concat([close.drop(columns=quoted.columns, errors="ignore"), quoted], axis=1)
             for field, frame in extra_data.items():
                 if field in quotes:
-                    extra_data[field] = pd.concat([frame, quotes[field].drop(columns=frame.columns, errors="ignore")], axis=1)
+                    extra_data[field] = pd.concat([frame.drop(columns=quotes[field].columns, errors="ignore"),
+                                                   quotes[field]], axis=1)
         except Exception as exc:
             print(f"IPO quotes unavailable: {exc}")
     for s in names.keys() - ranked:
@@ -200,7 +214,7 @@ def searchable(px, stocks, special, sources):
             series = close[s].reindex(sessions)
             if record.get("listed"):
                 series = series.where(series.index >= pd.Timestamp(record["listed"]))
-            valid = series.dropna()
+            valid = series.where((series > 0) & (series < float("inf"))).dropna()
             if len(valid):
                 record.update(c=round(float(valid.iloc[-1]), 2), day=valid.index[-1].date().isoformat())
                 if len(valid) < 253 and valid.index[0] > sessions[0]:
