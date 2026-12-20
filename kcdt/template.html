@@ -3310,6 +3310,7 @@ async function pmShow(d){
         <p class="muted small">同昨日正常交易時段收市比較。紐約 04:00 前未有盤前成交，就用昨晚盤後最後報價。Yahoo 延遲報價。</p></section>`;
     $('pm-scope').querySelectorAll('button').forEach(x=>x.onclick=()=>{pmScope=x.dataset.k;draw()});
   };
+  pmShow.redraw=()=>{if(ticket===reportRequest.pm) draw()};
   draw();
 }
 DRAW.pm = async () => {
@@ -4647,23 +4648,87 @@ document.querySelectorAll('.themesw button').forEach(b=>b.addEventListener('clic
 const newNqVersion=rev=>rev.nq_t>(D.nq?.at||'') ||
   (rev.nq_t===D.nq?.at && rev.nq_rev>(D.nq?.revision||0));
 let checkingVersion=false;
+const syncKeys=['built','pm_t','econ_t','econ_checked','econ_retained','news_t','news_checked','nq_t','nq_rev','earn_t','review_n'];
+function feedMatches(rev,feed){
+  if(!rev?.built || !feed || !syncKeys.every(k=>(rev[k]??null)===(feed[k]??null))) return false;
+  const nq=feed.nq, live=feed.earn_live, review=feed.volumeReview;
+  if((rev.nq_t??null)!==(nq?.at??null)||(rev.nq_rev||0)!==(nq?.revision||0)) return false;
+  if(rev.nq_t && (!nq.day||!Number.isFinite(Date.parse(nq.at))||!(nq.last>0))) return false;
+  if((rev.earn_t??null)!==(live?.t??null) || (live && (!Array.isArray(live.rows)||!feed.reports))) return false;
+  if((rev.review_n||0)!==(review?.checked?.length||0) || (review &&
+    (!Array.isArray(review.checked)||!Array.isArray(review.matched)||!review.matched.every(s=>review.checked.includes(s))))) return false;
+  return (!rev.econ_t||Array.isArray(feed.econ)) && (!rev.news_t||Array.isArray(feed.news));
+}
+async function publishedFeed(force=false){
+  for(let attempt=0;attempt<3;attempt++){
+    if(attempt) await new Promise(r=>setTimeout(r,250*attempt));
+    const query=attempt?'?retry='+Date.now():'';
+    const signal=AbortSignal.timeout(10000);
+    try{
+      const rev=await reportJSON('version.json'+query,signal);
+      if(!rev?.built||rev.built<D.built) continue;
+      const reload=rev.built>D.built || (rev.pm_t||'')>(D.pm_t||'');
+      if(reload&&!force) return {rev,reload};
+      const stamps=['pm_t','econ_checked','news_checked'];
+      const oldCount=D.volumeReview?.checked?.length||0, oldEarn=D.earn_live?.t||'';
+      if(!reload && (stamps.some(k=>(rev[k]||'')<(D[k]||'')) ||
+         (rev.review_n||0)<oldCount || (rev.earn_t||'')<oldEarn ||
+         (rev.nq_t||'')<(D.nq?.at||'') ||
+         (rev.nq_t===D.nq?.at && (rev.nq_rev||0)<(D.nq?.revision||0)))) continue;
+      if(!force && !newNqVersion(rev) && (rev.review_n||0)===oldCount && (rev.earn_t||'')===oldEarn &&
+        !['econ_checked','econ_t','econ_retained','news_t','news_checked'].some(k=>(rev[k]??null)!==(D[k]??null))) return {rev};
+      const feed=await reportJSON('updates.json'+query,signal);
+      if(feedMatches(rev,feed)) return {rev,feed,reload};
+    }catch(e){ if(attempt===2) throw e }
+  }
+  throw Error('Inconsistent Pages snapshots');
+}
+function applyReportRows(reports){
+  for(const [symbol,patch] of Object.entries(reports)){
+    const s=BY[symbol];
+    if(!s||!patch?.erep||patch.erep<(s.erep||'')) continue;
+    for(const field of ['erep','lastSession','emonth','etime','edate','econf','fst','issuer','issuerPending']){
+      if(!Object.hasOwn(patch,field)) continue;
+      if(patch[field]==null) delete s[field]; else s[field]=patch[field];
+    }
+  }
+}
+function refreshResearch(earnChanged){
+  if(drawn.ideas) DRAW.ideas();
+  if(drawn.screener){ SCR_KEEP=true; renderStocks() }
+  if(earnChanged){
+    if(drawn.earnings) earnings();
+    if(drawn.pm) pmShow.redraw?.();
+    if(drawn.nq) DRAW.nq();
+  }
+  if(drawn.watch){
+    const update=()=>{if(!$('wlbody').contains(document.activeElement)) drawWatch()};
+    if($('wlbody').contains(document.activeElement)) $('wlbody').addEventListener('focusout',()=>setTimeout(update,0),{once:true});
+    else update();
+  }
+  const t=pageSym();
+  if(t && BY[t]) showStock(t,location.hash.split('@')[1]||null);
+}
 async function checkVersion(manual=false){
   if(checkingVersion||document.hidden) return;
   checkingVersion=true;
   const message=$('version-state');
   try{
-    const rev=await reportJSON('version.json',AbortSignal.timeout(12000));
-    if(rev.built && rev.built>D.built || rev.pm_t && rev.pm_t>(D.pm_t||'')){
+    const {rev,feed,reload}=await publishedFeed();
+    if(reload){
       $('load-version').hidden=false;
       message.textContent='有新收市或盤前資料，請先儲存編輯。';
       if(!$('v-nq').hidden && newNqVersion(rev)) await refreshNq();
       return;
     }
-    const fields=['econ_checked','econ_t','news_t','news_checked'];
-    if(fields.some(k=>rev[k] && rev[k]>(D[k]||'')) || newNqVersion(rev)){
-      const feed=await reportJSON('updates.json',AbortSignal.timeout(12000));
-      if(feed.built!==D.built) return;
-      acceptNq(feed.nq);
+    if(feed){
+      const earningsChanged=(feed.earn_t||'')>(D.earn_live?.t||'');
+      const volumeChanged=(feed.review_n||0)>(D.volumeReview?.checked?.length||0);
+      if(earningsChanged&&!READY) throw Error('Stock directory loading');
+      if(newNqVersion(rev)&&!acceptNq(feed.nq)) throw Error('NQ revision unavailable');
+      if(earningsChanged){ applyReportRows(feed.reports); D.earn_live=feed.earn_live }
+      if(volumeChanged) D.volumeReview=feed.volumeReview;
+      if(Array.isArray(feed.checks)) D.checks=feed.checks;
       acceptNews(feed);
       if(Date.parse(feed.econ_checked||feed.econ_t)>Date.parse(D.econ_checked||D.econ_t||'1970-01-01') && feed.econ?.length){
         D.econ=feed.econ;
@@ -4677,13 +4742,14 @@ async function checkVersion(manual=false){
       for(const view of ['overview','about','market']){
         if(drawn[view]) DRAW[view]();
       }
+      if(earningsChanged||volumeChanged) refreshResearch(earningsChanged);
       if(drawn.news) drawNews();
       if(drawn.nq){nqLevels();drawEvents()}
       message.textContent=D.econ_retained?'已核對，部分日曆沿用舊資料':'已載入最新資料';
     }else if(manual) message.textContent='已核對網站最新版本';
     if(drawn.news) drawEcon();
   }catch{
-    if(manual) message.textContent='未能核對新版本，請稍後重試';
+    message.textContent='未能核對新版本，保留上次資料，請稍後重試';
   }finally{ checkingVersion=false }
 }
 $('check-version').onclick=()=>checkVersion(true);
@@ -4697,7 +4763,7 @@ let stockAttempts=0, stockRetry=null, stockFirstTimer=null;
 function stocksReady(){
   const P=window.KCDT_STOCKS; if(READY || !P) return;
   const i=Array.isArray(P.k)?P.k.indexOf('s'):-1;
-  if(P.asof!==D.asof || P.built!==(D.built??null) || !P.directory || i<0 ||
+  if(P.asof!==D.asof || P.built!==(D.built??null) || (P.earn_t||'')!==(D.earn_live?.t||'') || !P.directory || i<0 ||
      !Array.isArray(P.r) || !P.r.length || !P.r.every(r=>Array.isArray(r)&&typeof r[i]==='string'&&r[i]) ||
      new Set(P.r.map(r=>r[i])).size!==P.r.length){
     window.KCDT_STOCKS=null;
@@ -4863,7 +4929,7 @@ async function refreshNq(){
   if(button.disabled) return;
   button.disabled=true; state.textContent='核對緊…';
   try{
-    const feed=await reportJSON('updates.json',AbortSignal.timeout(12000));
+    const {feed}=await publishedFeed(true);
     if(!feed.nq?.day || !Number.isFinite(Date.parse(feed.nq.at)) || !(feed.nq.last>0)) throw Error('no snapshot');
     const changed=acceptNq(feed.nq);
     state.textContent=(changed?'已更新':'暫未有更新快照')+' · 只讀取網站已發布嘅資料';

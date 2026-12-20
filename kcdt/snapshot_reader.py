@@ -11,6 +11,14 @@ def matches(version, payload):
     keys = ("built", "econ_t", "econ_checked", "econ_retained", "news_t", "news_checked", "pm_t")
     if any(version.get(k) != payload.get(k) for k in keys):
         return False
+    review = payload.get("volumeReview") or {}
+    live = payload.get("earn_live") or {}
+    if not isinstance(review, dict) or not isinstance(live, dict) or not isinstance(review.get("checked", []), list):
+        return False
+    if "review_n" in version and version["review_n"] != len(review.get("checked", [])):
+        return False
+    if "earn_t" in version and version["earn_t"] != live.get("t"):
+        return False
     nq = payload.get("nq") or {}
     return (isinstance(nq, dict) and version.get("nq_t") == nq.get("at")
             and version.get("nq_rev", 0) == nq.get("revision", 0))

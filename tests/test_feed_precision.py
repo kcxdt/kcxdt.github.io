@@ -133,3 +133,28 @@ def test_late_volume_packet_cannot_modify_new_close():
               "volume": {"checked": ["A"], "matched": ["A"]}}
     assert not refresh.merge_feed(latest, packet)
     assert "volumeReview" not in latest
+
+def test_intraday_export_matches_saved_rows(tmp_path, monkeypatch):
+    import json
+    from kcdt import __main__ as site, refresh, snapshot_reader
+    from tests.test_build import _checked_build
+    data, _ = _checked_build()
+    data["built"] = data["asof"] + "T22:00Z"
+    row = data["stocks"][0]
+    symbol = row["s"]
+    row.update(edate=data["asof"], etime="amc", econf=True)
+    data["volumeReview"] = {"checked": [symbol], "matched": [symbol]}
+    data["earn_live"] = {"d": data["asof"], "t": data["asof"] + "T23:00Z", "rows": [{"s": symbol, "rep": 0}]}
+    refresh.apply_live_results(data)
+    monkeypatch.setattr(site, "OUT", tmp_path)
+    site.write_page(data)
+    saved, updates, version = [json.loads((tmp_path / f"{k}.json").read_text(encoding="utf8"))
+                               for k in ("data", "updates", "version")]
+    assert snapshot_reader.matches(version, saved)
+    assert snapshot_reader.matches(version, updates)
+    assert not snapshot_reader.matches(version, dict(saved, volumeReview=None))
+    assert not snapshot_reader.matches(version, dict(updates, earn_live=None))
+    assert updates["reports"][symbol]["erep"] == data["asof"]
+    assert updates["reports"][symbol]["edate"] is None
+    assert updates["reports"][symbol]["econf"] is None
+    assert "stocks" not in updates

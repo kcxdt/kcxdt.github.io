@@ -67,6 +67,7 @@ def pack_stocks(data):
             r.pop()
     directory = {k: data[k] for k in DIRECTORY if k in data}
     body = json.dumps({"asof": data["asof"], "built": data.get("built"), "directory": directory,
+                       "earn_t": (data.get("earn_live") or {}).get("t"),
                        "k": keys, "r": rows}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return f"window.KCDT_STOCKS={body};if(window.stocksReady)stocksReady();"
 
@@ -101,7 +102,17 @@ def write_page(data):
     version = {k: data.get(k) for k in ("built", "econ_t", "econ_checked", "econ_retained", "news_t", "news_checked", "pm_t")}
     version["nq_t"] = (data.get("nq") or {}).get("at")
     version["nq_rev"] = (data.get("nq") or {}).get("revision", 0)
-    feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news")}
+    version["review_n"] = len((data.get("volumeReview") or {}).get("checked", []))
+    live = data.get("earn_live") or {}
+    version["earn_t"] = live.get("t")
+    # A tab can miss multiple releases. Send the final fields, including cleared dates,
+    # for every reporter since this close, without sending all of stocks.js again.
+    fields = ("erep", "lastSession", "emonth", "etime", "edate", "econf", "fst", "issuer", "issuerPending")
+    reports = {r["s"]: {k: r.get(k) for k in fields} for r in data["stocks"]
+               if live and r.get("erep") and r["erep"] >= data["asof"]}
+    feed = {**version, "nq": data.get("nq"), "econ": data.get("econ"), "news": data.get("news"),
+            "volumeReview": data.get("volumeReview"), "earn_live": data.get("earn_live"),
+            "reports": reports, "checks": data.get("checks")}
     (OUT / "updates.json").write_text(json.dumps(feed, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     (OUT / "version.json").write_text(json.dumps(version, allow_nan=False), encoding="utf-8")
 
@@ -114,6 +125,8 @@ def render(data):
     ver = "".join(c for c in str(data.get("built") or data.get("asof") or "") if c.isalnum())
     if any(k in data for k in DIRECTORY):
         ver += "-dir1"
+    if (data.get("earn_live") or {}).get("t"):
+        ver += "-e" + "".join(c for c in data["earn_live"]["t"] if c.isalnum())
     stocks = (f'<script async src="stocks.js?v={ver}" onerror="window.KCDT_STOCKS_ERR=1;'
               'if(window.stocksFailed)stocksFailed()"></script>')
     head = ('<!doctype html><html lang="zh-HK"><head><meta charset="utf-8">'
