@@ -116,3 +116,12 @@ def test_economic_fallback_survives_cache_only_runner(tmp_path, monkeypatch):
     monkeypatch.setattr(releases, "read_release", lambda *a: None)
     result = fetch.economic_calendar(**args)[0]
     assert (result["a"], result["official"], result["retained"]) == ("612", "Baker Hughes", True)
+
+
+def test_calendar_failure_is_distinct_from_verified_empty(monkeypatch):
+    from kcdt import fetch
+    for rows, down in [(None, True), ([], False)]:
+        state = {}
+        monkeypatch.setattr(fetch, "_earn_rows", lambda *args, **kw: rows)
+        assert fetch.earnings_calendar(days=1, back=0, today="2026-12-18", status=state) == ({}, {})
+        assert state == {"unavailable": down, "missingDays": int(down)}

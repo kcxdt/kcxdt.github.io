@@ -323,7 +323,8 @@ def main():
             return
         sys.exit("No valid current close after retry. No fresh data published.")
     # Nasdaq's calendar first: its confirmed reports decide which cached fundamentals are a quarter behind
-    earn, done = earnings_calendar(cache_file=ROOT / "cache" / "earnings_done.json")
+    earn_status = {}
+    earn, done = earnings_calendar(cache_file=ROOT / "cache" / "earnings_done.json", status=earn_status)
     reports = report_times(done)
     say("earnings calendar")
     all_meta = meta
@@ -394,6 +395,7 @@ def main():
         say(f"Volume check deferred: {type(exc).__name__}")
         provisional = set(meta.index)
     data = build(px, all_meta, fund, fear_greed(ROOT / "cache" / "fear_greed.json"), earn, done, prof, ydates)
+    data["earnStatus"] = earn_status
     if volume_status:
         data["volumeStatus"] = volume_status
     for row in data["stocks"]:
