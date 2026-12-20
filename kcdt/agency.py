@@ -48,6 +48,13 @@ def bea_events(raw, days):
 
 def merge_schedule(rows, events, checked):
     for (day, group), stamp in events.items():
+        # Related series in the same BEA release use its time, never its value.
+        related = ({"personal spending", "core pce price index", "pce price index"}
+                   if group == "Personal Income" else {"gdp price index", "gdp sales", "core pce prices", "pce prices"})
+        for row in rows:
+            if (row.get("d") == day and (row.get("e") or "").lower() in related
+                    and row.get("u") == stamp and not row.get("a")):
+                row.update(schedule="BEA", scheduleAt=checked)
         matches = [r for r in rows if r["d"] == day and r["e"] == group]
         if matches:
             for row in matches:
@@ -58,6 +65,41 @@ def merge_schedule(rows, events, checked):
         else:
             rows.append(dict(d=day, u=stamp, e=group, imp=3, schedule="BEA", scheduleOnly=True, scheduleAt=checked,
                              a=None, c=None, p=None, checkedAt=checked, src="https://www.bea.gov/news/schedule/full"))
+
+
+BILLS_URL = "https://www.treasurydirect.gov/TA_WS/securities/announced?format=json&type=Bill"
+BILL_NAMES = {"4-Week": "4-Week", "8-Week": "8-Week", "13-Week": "3-Month",
+              "26-Week": "6-Month", "52-Week": "52-Week"}
+
+
+def bill_schedule(rows, days, announcements, now):
+    """Verify auction times separately from forecasts and high rates. Only unique US bill terms."""
+    times = {}
+    for item in announcements:
+        if (not isinstance(item, dict) or item.get("securityType") != "Bill"
+                or not isinstance(item.get("competitiveAuctionCloseDate"), str)):
+            continue
+        term = BILL_NAMES.get(item.get("securityTerm"))
+        day = (item.get("competitiveAuctionCloseDate") or "")[:10]
+        if not term or day not in days or day < now.astimezone(NY).date().isoformat():
+            continue
+        try:
+            at = datetime.strptime(day + " " + item["competitiveAuctionCloseTime"], "%Y-%m-%d %I:%M %p")
+        except (KeyError, TypeError, ValueError):
+            continue
+        utc = at.replace(tzinfo=NY).astimezone(timezone.utc)
+        times.setdefault((day, term + " Bill Auction"), set()).add(utc.strftime("%Y-%m-%dT%H:%MZ"))
+    checked = now.astimezone(timezone.utc).isoformat()
+    for (day, name), stamps in times.items():
+        if len(stamps) != 1:
+            continue
+        stamp = next(iter(stamps))
+        matches = [r for r in rows if r.get("d") == day and r.get("e") == name]
+        if len(matches) == 1 and not matches[0].get("a"):
+            matches[0].update(u=stamp, schedule="Treasury", scheduleAt=checked)
+        elif not matches:
+            rows.append(dict(d=day, u=stamp, e=name, schedule="Treasury", scheduleAt=checked, scheduleOnly=True,
+                             a=None, c=None, p=None, checkedAt=checked, src=BILLS_URL))
 
 
 def series_request(row, now):
@@ -133,6 +175,20 @@ def enhance(rows, days, now, previous=()):
         for old in previous:
             key = old.get("d"), old.get("e")
             if old.get("scheduleOnly") and old.get("schedule") == "BEA" and key[0] in days and key not in present:
+                rows.append(dict(old, retained=True))
+                present.add(key)
+    if not rows or any((r.get("e") or "").endswith("Bill Auction") and not r.get("a") for r in rows) or any(
+            r.get("schedule") == "Treasury" for r in previous):
+        try:
+            response = requests.get(BILLS_URL, headers=AGENT, timeout=(2, 4))
+            response.raise_for_status()
+            bill_schedule(rows, days, response.json(), now)
+        except ERRORS as exc:
+            print("Treasury schedule deferred:", type(exc).__name__)
+        present = {(r["d"], r["e"]) for r in rows}
+        for old in previous:
+            key = old.get("d"), old.get("e")
+            if old.get("scheduleOnly") and old.get("schedule") == "Treasury" and key[0] in days and key not in present:
                 rows.append(dict(old, retained=True))
                 present.add(key)
     try:

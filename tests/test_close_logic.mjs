@@ -63,3 +63,40 @@ const key=stamp();
 assert.equal(stamp(),key);
 form[0][1]='MSFT';
 assert.notEqual(stamp(),key);
+
+const api=new Function('account','WL','DB',`
+  const AUTH_WAIT=false,WL_ERR=false,LocalDB=DB,wlMsg=()=>{},nyNow=()=>0,ymd=()=>'',authEpoch=1;
+  ${part('const watchWrites=', 'async function wlToggle')}
+  return {wlPut,watchWrites};
+`);
+const mem=new Map([['T',{id:'T',st:'watch',note:'',ls:['main']}]]);
+let release, valid=true;
+const writes=[];
+const watch=api(()=>({valid:()=>valid,patch:async (_,id,fields)=>{
+  writes.push(fields);
+  if(writes.length===1) await new Promise(r=>release=r);
+  if(fields.note==='fail')throw Error('offline');
+},del:async()=>{}}),mem,{});
+const a=watch.wlPut('T',{note:'new'}),b=watch.wlPut('T',{st:'hold'});
+await Promise.resolve();
+assert.equal(writes.length,1);
+release();
+assert.deepEqual(await Promise.all([a,b]),[true,true]);
+assert.equal(mem.get('T').note,'new');
+assert.equal(mem.get('T').st,'hold');
+assert.ok(!('note' in writes[1])&&!('st' in writes[0]));
+assert.equal(await watch.wlPut('T',{note:'fail'}),false);
+assert.ok(await watch.wlPut('T',{st:'break'}));
+assert.equal(mem.get('T').note,'new');
+assert.equal(watch.watchWrites.size,0);
+const stale=watch.wlPut('T',{note:'other'});
+valid=false;
+assert.equal(await stale,false);
+valid=true;
+await Promise.all([watch.wlPut('T',null),watch.wlPut('T',{st:'watch'})]);
+assert.equal(mem.has('T'),false);
+const verified=new Function(part('const staleDate=', 'const dateLabel=')+'return verifiedDate')();
+assert.equal(verified(saved),false);
+assert.equal(verified({...saved,edchecked:'2026-12-19'}),true);
+assert.equal(verified({}),false);
+console.log('serialized watch edits, account changes and confirmed dates passed');

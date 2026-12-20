@@ -1263,6 +1263,7 @@ const sgn = (x, d=1) => x==null?'—':(x>0?'+':'') + f(x,d);
 const cls = x => x>0?'up':x<0?'down':'';
 const volNote=s=>s.vol===0?'（待核實）':!s.volumeProvisional?'':D.volumeReview?.matched?.includes(s.s)?'（日線覆核）':'（初值）';
 const staleDate=s=>!!s.ederr && (!s.edchecked || s.ederr>=s.edchecked);
+const verifiedDate=s=>!!s.econf&&!staleDate(s);
 const dateLabel=s=>staleDate(s)?(s.econf?'沿用排期，待核實':'沿用預計，待核實'):s.econf?'已排期':'預計';
 const kvol = v => v==null?'—':v>=1e6?f(v/1e6,2)+'M':v>=1e3?f(v/1e3,0)+'K':String(v);
 // 反彈確認: state now vs the rule, kept apart so "否" never reads like the rule text
@@ -2644,7 +2645,7 @@ function renderStocks(){
   now.setDate(now.getDate()+Math.max(horizon-1,0));
   const cutoff=ymd(now);
   const universe=S.filter(freshTest).filter(s=>(!proof || (s.secQuarter && currentPair(s))) &&
-    (horizon===0 || (horizon<0?eNext(s)&&s.econf:!eNext(s)||s.edate>cutoff)));
+    (horizon===0 || (horizon<0?eNext(s)&&verifiedDate(s):!eNext(s)||s.edate>cutoff)));
   const passed={};
   universe.forEach(s=>{ const na=[], no=[];
     tests.forEach(([lab,t,k])=>{
@@ -2691,6 +2692,11 @@ const LocalDB = {
   where: '儲存位置：呢部機嘅瀏覽器（未登入，換機或者清瀏覽器資料會唔見，記得下載備份）',
   async all(col){return Store.get(col,[])},
   async put(col,rec){const a=Store.get(col,[]), i=a.findIndex(x=>x.id===rec.id); i<0?a.push(rec):a[i]=rec; Store.set(col,a); if(JSON.stringify(Store.get(col,[]))!==JSON.stringify(a)) throw new Error('full')},
+  async patch(col,id,fields){
+    const row=Store.get(col,[]).find(x=>x.id===id);
+    if(!row) throw Error('missing record');
+    return this.put(col,{...row,...fields});
+  },
   async del(col,id){Store.set(col,Store.get(col,[]).filter(x=>x.id!==id))}};
 let DB = LocalDB, authEpoch=0;
 function migrationAllowed(uid){
@@ -2711,7 +2717,7 @@ function account(key){
     if(!valid()) throw Error('account changed');
     return value;
   };
-  return {valid,all:c=>run('all',c),put:(c,r)=>run('put',c,r),del:(c,id)=>run('del',c,id)};
+  return {valid,all:c=>run('all',c),patch:db.patch&&((c,id,fields)=>run('patch',c,id,fields)),put:(c,r)=>run('put',c,r),del:(c,id)=>run('del',c,id)};
 }
 // true until Firebase says whether someone is signed in, so pages say 讀取緊 instead of 呢部機／未有紀錄 for that second
 let AUTH_WAIT = true;
@@ -2753,7 +2759,7 @@ async function initLogin(){
     AUTH_WAIT=!!user;
     if(DRAW.journal.done) jSaveState(true);
     if(switched || user){
-      TR=[]; WL=new Map(); WLISTS=WL_DEF.map(l=>({...l})); PRE=[]; PB=null; JO_OK=false; JX=null;
+      TR=[]; WL=new Map(); watchNotes.clear(); WLISTS=WL_DEF.map(l=>({...l})); PRE=[]; PB=null; JO_OK=false; JX=null;
       JO={strat:[...JO_DEF.strat],mood:[...JO_DEF.mood]};
       if(switched) authSignedOut();
       if(DRAW.screener.done) drawPre();
@@ -2767,6 +2773,7 @@ async function initLogin(){
       DB={ where:`儲存位置：雲端帳戶 · ${user.email}`,
         async all(c){return (await F.getDocs(col(c))).docs.map(d=>d.data())},
         async get(c,id){const d=await F.getDoc(F.doc(col(c),id)); return d.exists()?d.data():null},
+        async patch(c,id,fields){await F.updateDoc(F.doc(col(c),id),fields)},
         async put(c,rec){await F.setDoc(F.doc(col(c),rec.id),rec)},
         async del(c,id){await F.deleteDoc(F.doc(col(c),id))}};
       btn.textContent='登出'; btn.title=user.email; $('login-who').textContent=user.email||'';
@@ -2964,14 +2971,43 @@ async function wlReload(){ const ctx=account('watch'); if(AUTH_WAIT){ wlStars();
   catch(e){ if(!ctx.valid()) return; console.warn('watchlist read failed', e); WL_ERR=true; WL=new Map(); WLISTS=WL_DEF.map(l=>({...l})); wlMsg('自選清單讀取唔到（網絡問題？），去「自選清單」撳重試') }
   if(!WLISTS.some(l=>l.id===wlList)) wlList='all';
   wlStars(); if(drawn.watch) drawWatch(); if(drawn.ideas && chgScope==='wl') drawChanges(); if(drawn.market) briefWatch() }
-async function wlPut(r){ r={...r, upd:Date.now()}; try{ const ctx=account(); await ctx.put('watch',r); if(!ctx.valid()) return false; WL.set(r.id,r); return true }
-  catch(e){ wlMsg(DB===LocalDB?'自選清單儲唔到：瀏覽器空間滿咗':'自選清單儲唔到雲端，遲啲再試'); return false } }
+// Serialize edits for one account and symbol. Apply patches to the last successful row.
+const watchWrites=new Map(), watchNotes=new Map();
+function wlPut(id,patch,create=false){
+  const ctx=account(), key=authEpoch+'|'+id;
+  if(AUTH_WAIT||WL_ERR) return Promise.resolve(false);
+  const save=async()=>{
+    if(!ctx.valid()) return false;
+    try{
+      if(patch===null){
+        if(WL.has(id)) await ctx.del('watch',id);
+        if(!ctx.valid()) return false;
+        WL.delete(id); watchNotes.delete(id); return true;
+      }
+      const old=WL.get(id);
+      if(!old&&!create) return false;
+      const fields={...patch,upd:Date.now()};
+      const row={...(old||{id,st:'watch',note:'',added:ymd(nyNow())}),...fields};
+      if(old && ctx.patch) await ctx.patch('watch',id,fields);
+      else await ctx.put('watch',row);
+      if(!ctx.valid()) return false;
+      WL.set(id,row);
+      return true;
+    }catch(e){
+      if(ctx.valid()) wlMsg(DB===LocalDB?'自選清單儲唔到：請檢查瀏覽器空間':'自選清單未儲存，請重試');
+      return false;
+    }
+  };
+  const task=(watchWrites.get(key)||Promise.resolve()).then(save);
+  watchWrites.set(key,task);
+  return task.finally(()=>{if(watchWrites.get(key)===task) watchWrites.delete(key)});
+}
 async function wlToggle(t, btn){
   if(wlNotReady()) return;
   if(WLISTS.length>1 && btn) return wlPick(t, btn);
-  if(WL.has(t)){ try{ await account().del('watch',t); WL.delete(t) }catch(e){ wlMsg('刪唔到，遲啲再試') } }
+  if(WL.has(t)){ if(!await wlPut(t,null)) return }
   else if(WL.size>=WL_MAX) wlMsg(`自選清單最多 ${WL_MAX} 隻，請先移除啲唔再留意嘅`);
-  else if(await wlPut({id:t, st:'watch', note:'', added:ymd(nyNow()), ls:[WLISTS[0].id]})) wlMsg(`${t} 已加入「${WLISTS[0].n}」（觀察中，${WL.size} / ${WL_MAX} 隻）`);
+  else if(await wlPut(t,{ls:[WLISTS[0].id]},true)) wlMsg(`${t} 已加入「${WLISTS[0].n}」（觀察中，${WL.size} / ${WL_MAX} 隻）`);
   wlStars(); if(drawn.watch) drawWatch(); if(drawn.ideas && chgScope==='wl') drawChanges();
 }
 document.addEventListener('click', e=>{ const b=e.target.closest('.star[data-w],#s-wl'); if(!b) return; e.preventDefault(); e.stopPropagation(); wlToggle(b.dataset.w, b) });
@@ -2984,10 +3020,9 @@ function wlPick(t, btn){
   box.style.left=Math.max(8,Math.min(a.left, innerWidth-w-8))+'px'; box.style.top=(a.bottom+6+h>innerHeight?Math.max(8,a.top-h-6):a.bottom+6)+'px';
   box.querySelectorAll('input').forEach(c=>c.onchange=async()=>{
     const ls=[...box.querySelectorAll('input:checked')].map(x=>x.value), cur=WL.get(t);
-    if(!ls.length){ if(cur){ try{ await account().del('watch',t); WL.delete(t); wlMsg(`${t} 已移除`) }catch(e){ wlMsg('刪唔到，遲啲再試') } } }
-    else if(cur) await wlPut({...cur, ls});
-    else if(WL.size>=WL_MAX){ c.checked=false; wlMsg(`自選股最多 ${WL_MAX} 隻，請先移除啲唔再留意嘅`); return }
-    else await wlPut({id:t, st:'watch', note:'', added:ymd(nyNow()), ls});
+    if(!ls.length){ if(await wlPut(t,null)) wlMsg(`${t} 已移除`) }
+    else if(!cur && WL.size>=WL_MAX){ c.checked=false; wlMsg(`自選股最多 ${WL_MAX} 隻，請先移除啲唔再留意嘅`); return }
+    else await wlPut(t,{ls},true);
     wlStars(); if(drawn.watch) drawWatch(); if(drawn.ideas && chgScope==='wl') drawChanges(); if(drawn.market) briefWatch() });
   $('wlp-ok').onclick=()=>{box.hidden=true}; box.querySelector('input').focus();
 }
@@ -3018,7 +3053,7 @@ function drawLists(all){
     try{ if(!WLISTS[0].saved) await wlSaveList(WLISTS[0]);  // the list left first must be a saved row, or it falls back to 我的自選
       await ctx.del('watch','_l_'+id);
       for(const r of [...WL.values()]){ if(!ctx.valid()) return; const ls=(r.ls&&r.ls.length?r.ls:[keep[0].id]); if(!ls.includes(id)) continue;
-        const left=ls.filter(x=>x!==id); if(left.length) await wlPut({...r, ls:left}); else { await ctx.del('watch',r.id); WL.delete(r.id) } }
+        const left=ls.filter(x=>x!==id); if(!await wlPut(r.id,left.length?{ls:left}:null)) throw Error('watch write') }
       wlMsg('已刪除清單') }catch(e){ if(!ctx.valid()) return; WLISTS=keep; wlMsg('刪唔到，遲啲再試') }
     wlList='all'; wlEdit=null; wlStars(); drawWatch()};
 }
@@ -3045,12 +3080,21 @@ function drawWatch(){
       ${pcell(s.d50)}<td>${s.tt==null?'—':ttbar(s.tt)}</td><td>${BY[s.s]&&passKC(s)?'<span class="yes">✓ 符合</span>':'<span class="muted">—</span>'}</td>
       <td class="num small" style="white-space:nowrap">${earningsCell(s)}</td>
       <td class="small">${ch.map(c=>c.txt).join('<br>')||'<span class="muted">—</span>'}</td>
-      <td><input data-note="${s.s}" value="${esc(r.note||'')}" placeholder="例如：等突破 150 先睇" aria-label="${s.s} 筆記"></td>
+      <td><input data-note="${s.s}" value="${esc(watchNotes.get(s.s)??r.note??'')}" placeholder="例如：等突破 150 先睇" aria-label="${s.s} 筆記"></td>
       <td class="num small muted">${(r.added||'').slice(5)}</td></tr>`}).join('')
     || `<tr><td colspan="14" class="muted">${all.length?'呢個狀態未有股票。':wlList!=='all'?'呢個清單未有股票。喺選股器、機會頁或者個股頁撳 ☆，揀呢個清單加入。':'未有自選股票。喺選股器、機會頁或者個股頁撳 ☆ 加入。'}</td></tr>`;
   if(gone.length) $('wlbody').insertAdjacentHTML('beforeend',`<tr><td colspan="13" class="muted small">${gone.join('、')} 唔喺今日嘅股票池（市值或股價低過門檻），暫時唔顯示，紀錄仍然保留。</td></tr>`);
-  $('wlbody').querySelectorAll('select[data-st]').forEach(sel=>sel.onchange=async()=>{const r=WL.get(sel.dataset.st); if(await wlPut({...r,st:sel.value})) {wlMsg('已更新狀態'); drawWatch()}});
-  $('wlbody').querySelectorAll('input[data-note]').forEach(inp=>{ inp.onchange=async()=>{const r=WL.get(inp.dataset.note); if(await wlPut({...r,note:inp.value.trim()})) wlMsg('筆記已儲存')};
+  $('wlbody').querySelectorAll('select[data-st]').forEach(sel=>sel.onchange=async()=>{const id=sel.dataset.st; if(await wlPut(id,{st:sel.value})) {wlMsg('已更新狀態'); if(!watchWrites.has(authEpoch+'|'+id) && !document.activeElement?.matches('#wlbody input[data-note]')) drawWatch()}else if(WL.has(id)) sel.value=WL.get(id).st});
+  $('wlbody').querySelectorAll('input[data-note]').forEach(inp=>{ const id=inp.dataset.note;
+    inp.oninput=()=>watchNotes.set(id,inp.value);
+    inp.onchange=async()=>{
+      const draft=inp.value; watchNotes.set(id,draft);
+      if(await wlPut(id,{note:draft.trim()}) && watchNotes.get(id)===draft){
+        watchNotes.delete(id); wlMsg('筆記已儲存');
+      }
+    };
+    inp.onfocus=()=>{inp.dirty=watchNotes.has(id)};
+    inp.onblur=()=>{if(inp.dirty && watchNotes.has(id) && !watchWrites.has(authEpoch+'|'+id)) inp.onchange()};
     inp.onkeydown=e=>{if(e.key==='Enter') inp.blur()} });
   sortApply('wl'); liveSoon();
 }
@@ -3266,6 +3310,7 @@ async function pmShow(d){
         <p class="muted small">同昨日正常交易時段收市比較。紐約 04:00 前未有盤前成交，就用昨晚盤後最後報價。Yahoo 延遲報價。</p></section>`;
     $('pm-scope').querySelectorAll('button').forEach(x=>x.onclick=()=>{pmScope=x.dataset.k;draw()});
   };
+  pmShow.redraw=()=>{if(ticket===reportRequest.pm) draw()};
   draw();
 }
 DRAW.pm = async () => {
@@ -3360,7 +3405,7 @@ DRAW.about = () => {
   const n=S.length, stale=!$('stale').hidden && !$('stale').classList.contains('soft');
   const old=S.filter(fStale).length, wk=new Date(Date.parse(D.asof)-7*864e5).toISOString().slice(0,10), oldNew=S.filter(s=>fStale(s)&&s.erep>=wk).length;
   $('coverage-top').innerHTML=[stat('當日有收市價',`${n-S.filter(s=>s.fill).length} / ${n}`),stat('篩選欄位齊備',`${FCOV[1]} / ${n}`),stat('業績後待補',`${old} 隻`),stat('當中等逾 7 日',`${old-oldNew} 隻`)].join('');
-  const ed=S.filter(s=>eNext(s)), conf=ed.filter(s=>s.econf).length, waiting=S.filter(pendingDate), past=waiting.length;
+  const ed=S.filter(s=>eNext(s)), conf=ed.filter(verifiedDate).length, waiting=S.filter(pendingDate), past=waiting.length;
   // 按月／按年 is confirmed from ForexFactory, which only lists the current week: next week's rows can't be confirmed
   // before Monday, so only this week's unconfirmed rows count as something to look at
   const wkEnd=(()=>{const n=nyNow(); n.setDate(n.getDate()+(6-n.getDay())); return ymd(n)})();
@@ -3520,7 +3565,7 @@ let econAll=false, newsCat='all';
 function econSources(rows=D.econ||[]){
   const events=rows.filter(e=>!e.hol);
   return [events.some(e=>e.official==='BLS')&&'bls',events.some(e=>e.schedule==='BEA'||e.official==='BEA')&&'bea',
-    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC','Baker Hughes'].filter(k=>events.some(e=>e.official===k)),
+    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC','Baker Hughes','Michigan','NAR','Conference Board'].filter(k=>events.some(e=>e.official===k||e.schedule===k)),
     events.some(e=>!e.scheduleOnly)&&'nasdaq',events.some(e=>e.labelCheck)&&'forex'].filter(Boolean);
 }
 function econStamp(){
@@ -3570,7 +3615,7 @@ function drawEcon(){
   const next=E.filter(e=>e.key&&!e.hol&&e.t&&e.t>now).sort((a,b)=>a.t-b.t)[0];
   const card=d=>{const dd=new Date(d+'T12:00:00');
     return `<div class="panel tablewrap" style="padding:10px 12px"${d===today?' id="econ-today"':''}><h3 style="margin-bottom:6px"><span class="num">${d.slice(5)}</span> <span class="muted small">星期${WD[dd.getDay()]}${d===today?' · 今日':''}</span></h3><table><thead><tr><th>時間</th><th>數據</th><th>狀態</th><th class="r">實際</th><th class="r">預期</th><th class="r">前值</th></tr></thead><tbody>${days[d].sort((a,b)=>(!!b.hol-!!a.hol)||(a.t||0)-(b.t||0)).map(e=>{const z=e.hol?holName(e):econZh(e.e||''), [st,sc]=ESTATE[e.state];
-      return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${e.schedule==='BEA'?' <small class="muted">BEA 時間</small>':''}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
+      return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${['BEA','Treasury'].includes(e.schedule)?` <small class="muted">${e.schedule} 時間</small>`:''}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
       <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${esc(e.a||'—')}</b>${e.official==='Baker Hughes'?' <a class="muted small" href="https://rigcount.bakerhughes.com/" target="_blank" rel="noopener noreferrer">Baker Hughes ↗</a>':e.official?' <small class="muted">'+esc(e.official)+'</small>':''}</td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
   const ks=Object.keys(days).sort(), past=ks.filter(d=>d<today), rest=ks.filter(d=>d>=today);
   $('econ').innerHTML = (past.length?`<details class="panel" style="padding:10px 12px"><summary class="small" style="cursor:pointer">之前 ${past.length} 日嘅數據</summary><div style="display:grid;gap:12px;margin-top:10px">${past.map(card).join('')}</div></details>`:'')
@@ -4369,7 +4414,7 @@ DRAW.journal = () => {
         await joAuto(t); if(!ctx.valid()) return;
         await jReload(); if(!ctx.valid()) return;
         if(draft!==journalDraft()){ jMsg(`${t.sym} 已儲存，保留咗之後嘅輸入`); return }
-        jReset(); jMsg(t.plan?'已儲存交易計劃':'已儲存');
+        jReset(); jMsg(J_ERR?'已儲存，但未能重新讀取，請撳重試':t.plan?'已儲存交易計劃':'已儲存');
       }finally{
         if(journalSaving===ctx){ journalSaving=null; jSaveState() }
       }
@@ -4603,23 +4648,91 @@ document.querySelectorAll('.themesw button').forEach(b=>b.addEventListener('clic
 const newNqVersion=rev=>rev.nq_t>(D.nq?.at||'') ||
   (rev.nq_t===D.nq?.at && rev.nq_rev>(D.nq?.revision||0));
 let checkingVersion=false;
+const syncKeys=['built','pm_t','econ_t','econ_checked','econ_retained','news_t','news_checked','nq_t','nq_rev','earn_t','review_n'];
+function feedMatches(rev,feed){
+  if(!rev?.built || !feed || !syncKeys.every(k=>(rev[k]??null)===(feed[k]??null))) return false;
+  const nq=feed.nq, live=feed.earn_live, review=feed.volumeReview;
+  if((rev.nq_t??null)!==(nq?.at??null)||(rev.nq_rev||0)!==(nq?.revision||0)) return false;
+  if(rev.nq_t && (!nq.day||!Number.isFinite(Date.parse(nq.at))||!(nq.last>0))) return false;
+  if((rev.earn_t??null)!==(live?.t??null) || (live && (!Array.isArray(live.rows)||!feed.reports))) return false;
+  if((rev.review_n||0)!==(review?.checked?.length||0) || (review &&
+    (!Array.isArray(review.checked)||!Array.isArray(review.matched)||!review.matched.every(s=>review.checked.includes(s))))) return false;
+  if(live && live.rows.some(r=>!r?.s || (r.rep!=null &&
+    (!feed.reports[r.s]?.erep || feed.reports[r.s].erep<live.d)))) return false;
+  return (!rev.econ_t||(Array.isArray(feed.econ)&&feed.econ.length>0)) && (!rev.news_t||Array.isArray(feed.news));
+}
+async function publishedFeed(force=false){
+  for(let attempt=0;attempt<3;attempt++){
+    if(attempt) await new Promise(r=>setTimeout(r,250*attempt));
+    const query=attempt?'?retry='+Date.now():'';
+    const signal=AbortSignal.timeout(10000);
+    try{
+      const rev=await reportJSON('version.json'+query,signal);
+      if(!rev?.built||rev.built<D.built) continue;
+      const reload=rev.built>D.built || (rev.pm_t||'')>(D.pm_t||'');
+      if(reload&&!force) return {rev,reload};
+      const stamps=['pm_t','econ_checked','news_checked'];
+      const oldCount=D.volumeReview?.checked?.length||0, oldEarn=D.earn_live?.t||'';
+      if(!reload && (stamps.some(k=>(rev[k]||'')<(D[k]||'')) ||
+         (rev.review_n||0)<oldCount || (rev.earn_t||'')<oldEarn ||
+         (rev.nq_t||'')<(D.nq?.at||'') ||
+         (rev.nq_t===D.nq?.at && (rev.nq_rev||0)<(D.nq?.revision||0)))) continue;
+      if(!force && !newNqVersion(rev) && (rev.review_n||0)===oldCount && (rev.earn_t||'')===oldEarn &&
+        !['econ_checked','econ_t','econ_retained','news_t','news_checked'].some(k=>(rev[k]??null)!==(D[k]??null))) return {rev};
+      const feed=await reportJSON('updates.json'+query,signal);
+      if(feedMatches(rev,feed)) return {rev,feed,reload};
+    }catch(e){ if(attempt===2) throw e }
+  }
+  throw Error('Inconsistent Pages snapshots');
+}
+function applyReportRows(reports){
+  for(const [symbol,patch] of Object.entries(reports)){
+    const s=BY[symbol];
+    if(!s||!patch?.erep||patch.erep<(s.erep||'')) continue;
+    for(const field of ['erep','lastSession','emonth','etime','edate','econf','fst','issuer','issuerPending']){
+      if(!Object.hasOwn(patch,field)) continue;
+      if(patch[field]==null) delete s[field]; else s[field]=patch[field];
+    }
+  }
+}
+function refreshResearch(earnChanged){
+  if(drawn.ideas) DRAW.ideas();
+  if(drawn.screener){ SCR_KEEP=true; renderStocks() }
+  if(earnChanged){
+    if(drawn.earnings) earnings();
+    if(drawn.pm) pmShow.redraw?.();
+    if(drawn.nq) DRAW.nq();
+  }
+  if(drawn.watch){
+    const update=()=>{if(!$('wlbody').contains(document.activeElement)) drawWatch()};
+    if($('wlbody').contains(document.activeElement)) $('wlbody').addEventListener('focusout',()=>setTimeout(update,0),{once:true});
+    else update();
+  }
+  const t=pageSym();
+  if(t && BY[t] && (earnChanged||D.volumeReview?.matched?.includes(t))) showStock(t,location.hash.split('@')[1]||null);
+}
 async function checkVersion(manual=false){
   if(checkingVersion||document.hidden) return;
   checkingVersion=true;
   const message=$('version-state');
   try{
-    const rev=await reportJSON('version.json',AbortSignal.timeout(12000));
-    if(rev.built && rev.built>D.built || rev.pm_t && rev.pm_t>(D.pm_t||'')){
+    const {rev,feed,reload}=await publishedFeed();
+    if(reload){
       $('load-version').hidden=false;
       message.textContent='有新收市或盤前資料，請先儲存編輯。';
       if(!$('v-nq').hidden && newNqVersion(rev)) await refreshNq();
       return;
     }
-    const fields=['econ_checked','econ_t','news_t','news_checked'];
-    if(fields.some(k=>rev[k] && rev[k]>(D[k]||'')) || newNqVersion(rev)){
-      const feed=await reportJSON('updates.json',AbortSignal.timeout(12000));
-      if(feed.built!==D.built) return;
-      acceptNq(feed.nq);
+    if(feed){
+      const earningsChanged=(feed.earn_t||'')>(D.earn_live?.t||'');
+      const reportChanged=earningsChanged && (feed.earn_live.d!==D.earn_live?.d ||
+        JSON.stringify(feed.earn_live.rows)!==JSON.stringify(D.earn_live?.rows));
+      const volumeChanged=(feed.review_n||0)>(D.volumeReview?.checked?.length||0);
+      if(earningsChanged&&!READY) throw Error('Stock directory loading');
+      if(newNqVersion(rev)&&!acceptNq(feed.nq)) throw Error('NQ revision unavailable');
+      if(earningsChanged){ applyReportRows(feed.reports); D.earn_live=feed.earn_live }
+      if(volumeChanged) D.volumeReview=feed.volumeReview;
+      if(Array.isArray(feed.checks)) D.checks=feed.checks;
       acceptNews(feed);
       if(Date.parse(feed.econ_checked||feed.econ_t)>Date.parse(D.econ_checked||D.econ_t||'1970-01-01') && feed.econ?.length){
         D.econ=feed.econ;
@@ -4633,13 +4746,14 @@ async function checkVersion(manual=false){
       for(const view of ['overview','about','market']){
         if(drawn[view]) DRAW[view]();
       }
+      if(reportChanged||volumeChanged) refreshResearch(reportChanged);
       if(drawn.news) drawNews();
       if(drawn.nq){nqLevels();drawEvents()}
       message.textContent=D.econ_retained?'已核對，部分日曆沿用舊資料':'已載入最新資料';
     }else if(manual) message.textContent='已核對網站最新版本';
     if(drawn.news) drawEcon();
   }catch{
-    if(manual) message.textContent='未能核對新版本，請稍後重試';
+    message.textContent='未能核對新版本，保留上次資料，請稍後重試';
   }finally{ checkingVersion=false }
 }
 $('check-version').onclick=()=>checkVersion(true);
@@ -4653,7 +4767,7 @@ let stockAttempts=0, stockRetry=null, stockFirstTimer=null;
 function stocksReady(){
   const P=window.KCDT_STOCKS; if(READY || !P) return;
   const i=Array.isArray(P.k)?P.k.indexOf('s'):-1;
-  if(P.asof!==D.asof || P.built!==(D.built??null) || !P.directory || i<0 ||
+  if(P.asof!==D.asof || P.built!==(D.built??null) || (P.earn_t||'')!==(D.earn_live?.t||'') || !P.directory || i<0 ||
      !Array.isArray(P.r) || !P.r.length || !P.r.every(r=>Array.isArray(r)&&typeof r[i]==='string'&&r[i]) ||
      new Set(P.r.map(r=>r[i])).size!==P.r.length){
     window.KCDT_STOCKS=null;
@@ -4819,7 +4933,7 @@ async function refreshNq(){
   if(button.disabled) return;
   button.disabled=true; state.textContent='核對緊…';
   try{
-    const feed=await reportJSON('updates.json',AbortSignal.timeout(12000));
+    const {feed}=await publishedFeed(true);
     if(!feed.nq?.day || !Number.isFinite(Date.parse(feed.nq.at)) || !(feed.nq.last>0)) throw Error('no snapshot');
     const changed=acceptNq(feed.nq);
     state.textContent=(changed?'已更新':'暫未有更新快照')+' · 只讀取網站已發布嘅資料';
@@ -4833,7 +4947,7 @@ function nqLevels(){
   const range=key=>n[key]?f(n[key].high)+' / '+f(n[key].low)+(n[key].interval==='15m'?'（15 分鐘線）':''):n.gaps?.[key]?'欠 '+n.gaps[key]+' 支線':'未有完整線';
   $('nq-levels').innerHTML=n?`<p>美東交易日 ${esc(n.day)} · 截至香港 ${hkFmt(n.at)} · ${Math.max(0,Math.floor((Date.now()-Date.parse(n.at))/60000))} 分鐘前 ${Date.now()-Date.parse(n.at)>3600000?'· 舊快照':''}</p>
     <div class="stats">${[stat('NQ=F · 延遲快照',f(n.last)),stat('隔夜高 / 低',range('overnight')),
-      stat('盤前高 / 低',range('pre')),stat('全段 VWAP',n.gaps?.today?'欠 '+n.gaps.today+' 支線':f(n.today?.vwap)),
+      stat('盤前高 / 低',range('pre')),stat('全段 VWAP',n.gaps?.today?(n.vwap15>0?'約 '+f(n.vwap15)+'（15 分鐘線估算）· ':'')+'欠 '+n.gaps.today+' 支 5 分鐘線':f(n.today?.vwap)),
       stat('前交易日高 / 低',range('prior')),stat(esc(n.previous)+' 尾段價',f(n.prior?.last))].join('')}</div>`:
     '<p>未有可用 NQ 5 分鐘報價。經濟事件同權重股仍可查看。</p>';
   for(const [key,label] of [['overnight','隔夜'],['pre','盤前'],['prior','前交易日']]){

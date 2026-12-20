@@ -109,6 +109,44 @@ def repair_window(bars, retry):
     return pd.concat([primary, add]).sort_index()
 
 
+def fallback_vwap(result, fine, coarse):
+    """Keep the missing 5m window visible. Only show a distinct 15m estimate at a common cutoff."""
+    if (not result.get("gaps", {}).get("today") or coarse is None or coarse.empty
+            or (result.get("today") or {}).get("vwap") is not None):
+        return
+    end = pd.Timestamp(result["at"]).tz_convert(NY)
+    start = pd.Timestamp(str(pd.Timestamp(result["day"]).date() - pd.Timedelta(days=1)) + " 18:00", tz=NY)
+    if end <= start or end.minute % 15 or end.second:
+        return
+    index = pd.date_range(start, end, freq="15min", inclusive="left")
+    bars = valid_bars(coarse.tz_convert(NY))
+    bars = bars[(bars.index >= start) & (bars.index < end)].sort_index()
+    if not bars.index.equals(index) or "Volume" not in bars or bars.Volume.isna().any() or bars.Volume.sum() <= 0:
+        return
+    seen = valid_bars(fine.tz_convert(NY))
+    seen = seen[(seen.index >= start) & (seen.index < end)].sort_index()
+    if (seen.empty or seen.index.has_duplicates or (seen.index.minute % 5 != 0).any()
+            or len(seen) + result["gaps"]["today"] != len(index) * 3
+            or seen.index[-1] + pd.Timedelta(minutes=5) != end):
+        return
+    grouped = seen.resample("15min")
+    totals = grouped.agg(dict(High="max", Low="min", Close="last", Volume="sum")).reindex(index)
+    counts = grouped.Close.count().reindex(index, fill_value=0)
+    if (counts < 2).any() or not (counts == 3).any():
+        return
+    # Prove both time series use the same contract and session before switching resolution.
+    complete = counts == 3
+    if ((totals.High > bars.High) | (totals.Low < bars.Low) | (totals.Volume > bars.Volume)).any():
+        return
+    if (totals.loc[complete] != bars.loc[complete, totals.columns]).any().any():
+        return
+    if bars.Close.iloc[-1] != result["last"]:
+        return
+    value = ((bars.High + bars.Low + bars.Close) / 3 * bars.Volume).sum() / bars.Volume.sum()
+    if np.isfinite(value) and value > 0:
+        result["vwap15"] = round(float(value), 2)
+
+
 def confirm_ranges(result, bars, coarse):
     """A continuous 15m series can verify completed high/low windows only."""
     if coarse is None or coarse.empty:
@@ -179,10 +217,11 @@ def update(data, now=None, *, previous_url=None):
                     result, bars = candidate, merged
             except Exception as error:
                 print("NQ gap retry deferred:", type(error).__name__)
-        if (result and any(result["gaps"].get(k) for k in ("overnight", "pre"))
-                and pd.Timestamp(result["at"]) >= pd.Timestamp(result["day"] + " 09:30", tz=NY)):
+        if result and any(result["gaps"].get(k) for k in ("overnight", "pre", "today")):
             try:
-                confirm_ranges(result, bars, _yf_bars(["NQ=F"], "5d", "15m", True).get("NQ=F"))
+                coarse = _yf_bars(["NQ=F"], "5d", "15m", True).get("NQ=F")
+                confirm_ranges(result, bars, coarse)
+                fallback_vwap(result, bars, coarse)
             except Exception as error:
                 print("NQ range check unavailable:", type(error).__name__)
         old = data.get("nq") or {}
@@ -193,6 +232,9 @@ def update(data, now=None, *, previous_url=None):
                     if seen and old[key]["low"] <= seen["low"] <= seen["high"] <= old[key]["high"]:
                         result[key] = old[key]
                         result["partial"].pop(key, None)
+        if (result and result["at"] == old.get("at") and old.get("vwap15")
+                and result["gaps"].get("today") and not result.get("vwap15") and result["last"] == old.get("last")):
+            result["vwap15"] = old["vwap15"]
         if result and result["at"] == old.get("at") and any(
                 (old.get(k) or {}).get("vwap") is not None and (result.get(k) or {}).get("vwap") is None
                 for k in ("today", "pre", "prior", "overnight")):

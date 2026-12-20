@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from .mkt import NY, close_minute
+from .mkt import NY, close_minute, close_due, is_trading_day
 
 ZONE = ZoneInfo(NY)
 
@@ -32,27 +32,41 @@ def daily_match(row, day, fetch=requests.get):
             math.isfinite(close) and close > 0 and abs(close - row["c"]) < .005)
 
 
-def review(data, now, check=daily_match, limit=60):
+def review(data, now, check=None, limit=120):
     from .__main__ import pass_kc
     day = data["asof"]
     local = now.astimezone(ZONE)
-    if day != local.date().isoformat() or local.hour * 60 + local.minute < close_minute(day) + 45:
+    today = local.date().isoformat()
+    minute = local.hour * 60 + local.minute
+    if day != close_due(local) or not is_trading_day(day):
+        return None
+    if ((day == today and minute < close_minute(day) + 45) or
+            (day != today and is_trading_day(today) and minute >= 570)):
         return None
     old = data.get("volumeReview") or {}
     seen = set(old.get("checked", []))
 
     def priority(r):
-        return not r.get("ndx"), not pass_kc(r), (r.get("rvol") or 0) < 2, -(r.get("vol") or 0), r["s"]
+        kc = all(k in r for k in ('d50', 'x50', 'c')) and pass_kc(r)
+        return not r.get("ndx"), not kc, (r.get("rvol") or 0) < 2, -(r.get("vol") or 0), r["s"]
 
     todo = sorted((r for r in data["stocks"] if r.get("volumeProvisional") and
                    (r.get("vol") or 0) > 0 and not r.get("fill") and r["s"] not in seen), key=priority)
+    if not todo:
+        return None
     checked, matched = [], []
     until = time.monotonic() + 24
-    with ThreadPoolExecutor(3) as pool:
+    # Reuse one HTTP connection per worker. Keep the existing deadline and concurrency.
+    from contextlib import ExitStack
+    from functools import partial
+    with ExitStack() as sessions, ThreadPoolExecutor(3) as pool:
+        readers = [check or partial(daily_match, fetch=sessions.enter_context(requests.Session()).get)
+                   for _ in range(3)]
         for i in range(0, min(len(todo), limit), 3):
             if time.monotonic() >= until:
                 break
-            pending = [(row, pool.submit(check, row, day)) for row in todo[i:min(i+3, limit)]]
+            previous = len(checked)
+            pending = [(row, pool.submit(read, row, day)) for row, read in zip(todo[i:min(i+3, limit)], readers)]
             for row, job in pending:
                 try:
                     same = job.result()
@@ -61,7 +75,7 @@ def review(data, now, check=daily_match, limit=60):
                 checked.append(row["s"])
                 if same:
                     matched.append(row["s"])
-            if not checked:
+            if len(checked) == previous:
                 break
             time.sleep(.35)
     if checked:

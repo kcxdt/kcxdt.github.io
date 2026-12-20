@@ -86,3 +86,32 @@ assert.ok(!views.newsnote.textContent.includes('沿用'));
 news.acceptNews({news:[],news_t:null,news_checked:'2026-12-26T02:05:00Z'});
 assert.equal(news.newsState(),'未有近期資料');
 console.log('news timestamps, fallback labels, filters and recovery passed');
+
+const version={built:'2026-12-18T22:00Z',pm_t:'2026-12-18T11:00Z',review_n:1,earn_t:'2026-12-18T22:30Z',
+  nq_t:'2026-12-18T21:00Z',nq_rev:3,news_checked:'2026-12-18T22:02Z'};
+const feed={...version,volumeReview:{checked:['NVDA'],matched:['NVDA']},reports:{NVDA:{edate:null,erep:'2026-12-18',econf:null}},
+  nq:{day:'2026-12-18',last:1200,at:version.nq_t,revision:version.nq_rev},earn_live:{t:version.earn_t,rows:[]}};
+const rows={NVDA:{edate:'2026-12-18',econf:true,c:141}};
+let count=0, broken=true;
+const simulate=async path=>{
+  if(path.startsWith('version'))return version;
+  count++;
+  return broken||count===4?{...feed,pm_t:'stale'}:feed;
+};
+const sync=new Function('D','BY','reportJSON','setTimeout',
+  part('const newNqVersion=', 'function refreshResearch(')+'return {feedMatches,publishedFeed,applyReportRows}')(
+    {built:version.built,pm_t:version.pm_t},rows,simulate,fn=>fn());
+for(const bad of [{built:'old'},{pm_t:'old'},{nq:{...feed.nq,revision:2}},{volumeReview:null},{earn_live:null},{review_n:0},{news_checked:'old'}]){
+  assert.equal(sync.feedMatches(version,{...feed,...bad}),false);
+}
+assert.equal(sync.feedMatches(version,{...feed,earn_live:{...feed.earn_live,d:'2026-12-18',rows:[{s:'UNKNOWN',rep:0}]}}),false);
+await assert.rejects(sync.publishedFeed(),/Inconsistent/);
+assert.equal(count,3);
+broken=false;
+const packet=await sync.publishedFeed();
+assert.equal(count,5);
+sync.applyReportRows(packet.feed.reports);
+assert.deepEqual(rows.NVDA,{c:141,erep:'2026-12-18'});
+sync.applyReportRows({NVDA:{erep:'2026-12-10',edate:'stale'}});
+assert.equal(rows.NVDA.edate,undefined);
+console.log('mixed manifest rejection, retry and live earnings patches passed');
