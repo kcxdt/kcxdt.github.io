@@ -3565,7 +3565,7 @@ let econAll=false, newsCat='all';
 function econSources(rows=D.econ||[]){
   const events=rows.filter(e=>!e.hol);
   return [events.some(e=>e.official==='BLS')&&'bls',events.some(e=>e.schedule==='BEA'||e.official==='BEA')&&'bea',
-    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC','Baker Hughes'].filter(k=>events.some(e=>e.official===k)),
+    ...['DOL','Fed','Census','Philly Fed','KC Fed','Treasury','EIA','CFTC','Baker Hughes','Michigan','NAR','Conference Board'].filter(k=>events.some(e=>e.official===k||e.schedule===k)),
     events.some(e=>!e.scheduleOnly)&&'nasdaq',events.some(e=>e.labelCheck)&&'forex'].filter(Boolean);
 }
 function econStamp(){
@@ -3615,7 +3615,7 @@ function drawEcon(){
   const next=E.filter(e=>e.key&&!e.hol&&e.t&&e.t>now).sort((a,b)=>a.t-b.t)[0];
   const card=d=>{const dd=new Date(d+'T12:00:00');
     return `<div class="panel tablewrap" style="padding:10px 12px"${d===today?' id="econ-today"':''}><h3 style="margin-bottom:6px"><span class="num">${d.slice(5)}</span> <span class="muted small">星期${WD[dd.getDay()]}${d===today?' · 今日':''}</span></h3><table><thead><tr><th>時間</th><th>數據</th><th>狀態</th><th class="r">實際</th><th class="r">預期</th><th class="r">前值</th></tr></thead><tbody>${days[d].sort((a,b)=>(!!b.hol-!!a.hol)||(a.t||0)-(b.t||0)).map(e=>{const z=e.hol?holName(e):econZh(e.e||''), [st,sc]=ESTATE[e.state];
-      return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${e.schedule==='BEA'?' <small class="muted">BEA 時間</small>':''}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
+      return `<tr${e===next?' class="nextev"':''}><td class="num small">${hkTime(e)}</td><td class="small">${e.key?'<b>★</b> ':''}${z?`<b>${z}${e.per?`（${e.per}）`:''}</b> <span class="muted">${esc(e.e)}</span>`:`${esc(e.e||'')}${e.per?` <b>（${e.per}）</b>`:''}`}${['BEA','Treasury'].includes(e.schedule)?` <small class="muted">${e.schedule} 時間</small>`:''}${e.unconf?` <span class="badge" title="${e.d>econWkEnd()?'對照來源（ForexFactory）只出當週，下星期一先確認到':'今個星期 ForexFactory 未有呢項，前值又對唔到之前確認過嘅數字'}">${e.d>econWkEnd()?'按月／按年下星期確認':'按月／按年未確認'}</span>`:''}${e.ref?`<div class="muted small">統計期（按公布時間表推算）：${e.ref}</div>`:e.note?`<div class="muted small">${e.note}${ELINK(e)}</div>`:''}${e.state==='late'?`<div class="muted small">${econCheck(e)} · 網站下次擷取約 ${hkFmt(nextFetch())}（香港時間）${e.src?` · <a href="${e.src}" target="_blank" rel="noopener">官方發布頁</a>`:''}</div>`:''}${e===next?' <span class="badge">下一項重要</span>':''}</td>
       <td class="small ${sc}" style="white-space:nowrap">${st}</td><td class="r num"><b>${esc(e.a||'—')}</b>${e.official==='Baker Hughes'?' <a class="muted small" href="https://rigcount.bakerhughes.com/" target="_blank" rel="noopener noreferrer">Baker Hughes ↗</a>':e.official?' <small class="muted">'+esc(e.official)+'</small>':''}</td><td class="r num muted">${e.c||'—'}</td><td class="r num muted">${e.p||'—'}</td></tr>`}).join('')}</tbody></table></div>`};
   const ks=Object.keys(days).sort(), past=ks.filter(d=>d<today), rest=ks.filter(d=>d>=today);
   $('econ').innerHTML = (past.length?`<details class="panel" style="padding:10px 12px"><summary class="small" style="cursor:pointer">之前 ${past.length} 日嘅數據</summary><div style="display:grid;gap:12px;margin-top:10px">${past.map(card).join('')}</div></details>`:'')
@@ -4657,7 +4657,9 @@ function feedMatches(rev,feed){
   if((rev.earn_t??null)!==(live?.t??null) || (live && (!Array.isArray(live.rows)||!feed.reports))) return false;
   if((rev.review_n||0)!==(review?.checked?.length||0) || (review &&
     (!Array.isArray(review.checked)||!Array.isArray(review.matched)||!review.matched.every(s=>review.checked.includes(s))))) return false;
-  return (!rev.econ_t||Array.isArray(feed.econ)) && (!rev.news_t||Array.isArray(feed.news));
+  if(live && live.rows.some(r=>!r?.s || (r.rep!=null &&
+    (!feed.reports[r.s]?.erep || feed.reports[r.s].erep<live.d)))) return false;
+  return (!rev.econ_t||(Array.isArray(feed.econ)&&feed.econ.length>0)) && (!rev.news_t||Array.isArray(feed.news));
 }
 async function publishedFeed(force=false){
   for(let attempt=0;attempt<3;attempt++){
@@ -4707,7 +4709,7 @@ function refreshResearch(earnChanged){
     else update();
   }
   const t=pageSym();
-  if(t && BY[t]) showStock(t,location.hash.split('@')[1]||null);
+  if(t && BY[t] && (earnChanged||D.volumeReview?.matched?.includes(t))) showStock(t,location.hash.split('@')[1]||null);
 }
 async function checkVersion(manual=false){
   if(checkingVersion||document.hidden) return;
@@ -4723,6 +4725,8 @@ async function checkVersion(manual=false){
     }
     if(feed){
       const earningsChanged=(feed.earn_t||'')>(D.earn_live?.t||'');
+      const reportChanged=earningsChanged && (feed.earn_live.d!==D.earn_live?.d ||
+        JSON.stringify(feed.earn_live.rows)!==JSON.stringify(D.earn_live?.rows));
       const volumeChanged=(feed.review_n||0)>(D.volumeReview?.checked?.length||0);
       if(earningsChanged&&!READY) throw Error('Stock directory loading');
       if(newNqVersion(rev)&&!acceptNq(feed.nq)) throw Error('NQ revision unavailable');
@@ -4742,7 +4746,7 @@ async function checkVersion(manual=false){
       for(const view of ['overview','about','market']){
         if(drawn[view]) DRAW[view]();
       }
-      if(earningsChanged||volumeChanged) refreshResearch(earningsChanged);
+      if(reportChanged||volumeChanged) refreshResearch(reportChanged);
       if(drawn.news) drawNews();
       if(drawn.nq){nqLevels();drawEvents()}
       message.textContent=D.econ_retained?'已核對，部分日曆沿用舊資料':'已載入最新資料';
@@ -4943,7 +4947,7 @@ function nqLevels(){
   const range=key=>n[key]?f(n[key].high)+' / '+f(n[key].low)+(n[key].interval==='15m'?'（15 分鐘線）':''):n.gaps?.[key]?'欠 '+n.gaps[key]+' 支線':'未有完整線';
   $('nq-levels').innerHTML=n?`<p>美東交易日 ${esc(n.day)} · 截至香港 ${hkFmt(n.at)} · ${Math.max(0,Math.floor((Date.now()-Date.parse(n.at))/60000))} 分鐘前 ${Date.now()-Date.parse(n.at)>3600000?'· 舊快照':''}</p>
     <div class="stats">${[stat('NQ=F · 延遲快照',f(n.last)),stat('隔夜高 / 低',range('overnight')),
-      stat('盤前高 / 低',range('pre')),stat('全段 VWAP',n.gaps?.today?'欠 '+n.gaps.today+' 支線':f(n.today?.vwap)),
+      stat('盤前高 / 低',range('pre')),stat('全段 VWAP',n.gaps?.today?(n.vwap15>0?'約 '+f(n.vwap15)+'（15 分鐘線估算）· ':'')+'欠 '+n.gaps.today+' 支 5 分鐘線':f(n.today?.vwap)),
       stat('前交易日高 / 低',range('prior')),stat(esc(n.previous)+' 尾段價',f(n.prior?.last))].join('')}</div>`:
     '<p>未有可用 NQ 5 分鐘報價。經濟事件同權重股仍可查看。</p>';
   for(const [key,label] of [['overnight','隔夜'],['pre','盤前'],['prior','前交易日']]){

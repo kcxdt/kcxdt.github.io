@@ -9,7 +9,7 @@ from decimal import Decimal
 import requests
 from lxml import html
 
-from .agency import AGENT, NY
+from .agency import AGENT, BILL_NAMES, NY
 
 COT = {"Wheat": "001602", "Corn": "002602", "Soybeans": "005602", "Natural Gas": "023651",
        "Crude Oil": "067651", "Silver": "084691", "Copper": "085692", "Gold": "088691",
@@ -20,14 +20,14 @@ PHILLY = {"Philadelphia Fed Manufacturing Index": ("General Business Activity", 
           "Philly Fed Employment": ("Number of Employees", 4), "Philly Fed CAPEX Index": ("Capital Expenditures", 9)}
 GROUPS = {"Michigan": ["Michigan Consumer Sentiment", "Michigan Consumer Expectations", "Michigan Current Conditions",
                        "Michigan 1-Year Inflation Expectations", "Michigan 5-Year Inflation Expectations"],
-          "NAR": ["Pending Home Sales"], "Conference Board": ["US Leading Index"],
-          "Baker Hughes": ["U.S. Baker Hughes Total Rig Count"],
+          "NAR": ["Pending Home Sales", "Pending Home Sales Index"], "Conference Board": ["US Leading Index"],
+          "Baker Hughes": ["U.S. Baker Hughes Total Rig Count", "U.S. Baker Hughes Oil Rig Count"],
           "KC Fed": ["KC Fed Composite Index", "KC Fed Manufacturing Index"],
           "CFTC": [f"CFTC {name} speculative net positions" for name in COT],
           "DOL": ["Initial Jobless Claims", "Continuing Jobless Claims", "Jobless Claims 4-Week Avg."],
           "Census": ["Building Permits", "Housing Starts"], "Philly Fed": PHILLY,
           "Fed": ["Fed's Balance Sheet", "Reserve Balances with Federal Reserve Banks"],
-          "Treasury": ["4-Week Bill Auction", "8-Week Bill Auction"],
+          "Treasury": [name + " Bill Auction" for name in BILL_NAMES.values()],
           "EIA": ["Natural Gas Storage"], "BEA": ["Current Account"]}
 OWNER = {name: key for key, names in GROUPS.items() for name in names}
 URLS = {"Michigan": "https://www.sca.isr.umich.edu/",
@@ -122,7 +122,14 @@ def monthly_change(key, day, text):
         return {}
     value, movement = match.groups() if key == "NAR" else match.groups()[::-1]
     sign = "-" if movement.lower() in ("decrease", "declined", "fell") else ""
-    return {(name, "按月"): (sign + value + "%", month(previous))}
+    out = {(name, "按月"): (sign + value + "%", month(previous))}
+    if key == "NAR":
+        # A percentage change, regional index or the definition of the base year is not the national level.
+        levels = re.findall(r"\bPending Home Sales Index(?: \(PHSI\))? (?:stood at|was|reached) "
+                            r"(\d{1,3}\.\d{1,2})(?![\d%]) in " + period + r"\b", section[1])
+        if len(levels) == 1 and Decimal(levels[0]) > 0:
+            out["Pending Home Sales Index", None] = (levels[0], month(previous))
+    return out
 
 
 def parse_html(key, day, doc):
@@ -145,6 +152,19 @@ def parse_html(key, day, doc):
                 continue
         if len(counts) == 1:
             out[GROUPS[key][0], None] = (counts[0], None)
+            oil = []
+            for table in doc.xpath("//table"):
+                for tr in table.xpath(".//tr[th]"):
+                    headers = [" ".join(c.text_content().lower().split()) for c in tr.xpath("./th|./td")]
+                    if headers[:3] != ["country", "date", "total"] or headers.count("oil") != 1:
+                        continue
+                    for line in table.xpath(".//tr[td]"):
+                        cells = [" ".join(c.text_content().split()) for c in line.xpath("./th|./td")]
+                        if (len(cells) == len(headers) and cells[:3] == ["U.S.", day.strftime("%d %b %Y"), counts[0]]
+                                and re.fullmatch(r"\d{1,4}", cells[headers.index("oil")])):
+                            oil.append(cells[headers.index("oil")])
+            if len(oil) == 1 and 0 < int(oil[0]) <= int(counts[0]):
+                out[GROUPS[key][1], None] = (oil[0], None)
     elif key == "Census":
         last = day.replace(day=1) - timedelta(days=1)
         if not ("RELEASE:" in text and label in text and last.strftime("%B %Y").upper() in text):
@@ -243,7 +263,7 @@ def read_release(key, day):
     if key == "Treasury":
         out = {}
         for b in r.json():
-            name = f"{b.get('securityTerm')} Bill Auction"
+            name = f"{BILL_NAMES.get(b.get('securityTerm'))} Bill Auction"
             if name in GROUPS[key] and b["competitiveAuctionCloseDate"][:10] == day.isoformat():
                 rate = Decimal(b["highRate"])
                 if rate.is_finite() and -5 <= rate <= 50:

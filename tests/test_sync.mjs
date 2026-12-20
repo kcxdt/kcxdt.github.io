@@ -104,6 +104,7 @@ const sync=new Function('D','BY','reportJSON','setTimeout',
 for(const bad of [{built:'old'},{pm_t:'old'},{nq:{...feed.nq,revision:2}},{volumeReview:null},{earn_live:null},{review_n:0},{news_checked:'old'}]){
   assert.equal(sync.feedMatches(version,{...feed,...bad}),false);
 }
+assert.equal(sync.feedMatches(version,{...feed,earn_live:{...feed.earn_live,d:'2026-12-18',rows:[{s:'UNKNOWN',rep:0}]}}),false);
 await assert.rejects(sync.publishedFeed(),/Inconsistent/);
 assert.equal(count,3);
 broken=false;
