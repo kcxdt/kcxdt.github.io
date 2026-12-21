@@ -904,6 +904,25 @@ def economic_calendar(today=None, labels_file=None, days_file=None, prev=None, n
         def match(r):
             return tuple(r.get(k) for k in ("d", "u", "e", "p", "c"))
         older = kept.get(day) or []
+        if agencies and releases:
+            # A valid but shortened response used to drop entire dated releases.
+            # Preserve only already published actuals, never a forecast or a
+            # second copy of a rescheduled event. No new numbers are inferred.
+            names = {r["e"] for r in rows}
+            present = set()
+            for old in older:
+                if (not old.get("official") or old.get("a") in (None, "") or not old.get("e")
+                        or old.get("d") != day or old["e"] in names or old.get("unconf")):
+                    continue
+                key = (old["e"], old.get("u"), old.get("per"), old.get("ref"))
+                try:
+                    release, checked, current = (pd.Timestamp(t) for t in (old["u"], old["checkedAt"], checked_at[day]))
+                    if (key not in present and release <= checked <= current
+                            and release.tz_convert("America/New_York").date().isoformat() == day):
+                        rows.append(dict(old, retained=True))
+                        present.add(key)
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    continue
         for row in rows:
             if row["a"] is not None:
                 continue

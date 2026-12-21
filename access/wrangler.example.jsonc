@@ -1,0 +1,14 @@
+{
+  "name": "kcdt-access-preview",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{"pattern": "preview.example.com", "custom_domain": true}],
+  "vars": {
+    "PREVIEW_HOST": "preview.example.com",
+    "TEAM_DOMAIN": "replace-me.cloudflareaccess.com",
+    "ACCESS_AUD": ""
+  }
+  // ALLOWED_EMAILS is a Worker secret. Never put emails in this file.
+}

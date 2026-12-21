@@ -1,0 +1,7 @@
+{
+  "name": "kcdt-access-preview",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test preview.test.mjs"},
+  "dependencies": {"jose": "6.3.1"}
+}
