@@ -39,9 +39,19 @@ for(const method of ['del','patch','put']) await assert.rejects(db[method](),/re
 assert.ok(migrationConfirmed({id:1,upd:2},{id:1,upd:1}));
 assert.ok(migrationConfirmed({id:1,upd:1,legs:[{a:2,b:3}]},{legs:[{b:3,a:2}],upd:1,id:1}));
 assert.ok(!migrationConfirmed({id:1,upd:2,note:'local'},{id:1,upd:2,note:'cloud'}));
-const blocked=new Function('Store',part('const LocalDB =','let DB = LocalDB')+'return LocalDB')(
-  {get:()=>[{id:'A'}],set:()=>{}});
+const local=new Function('Store','ACCESS_PREVIEW','accessUser',
+  'const AUTH_WAIT=false;'+part('function localRecordKey(', 'let DB = LocalDB')+'return LocalDB');
+const blocked=local({get:()=>[{id:'A'}],set:()=>{}},false);
 await assert.rejects(blocked.del('trades','A'),/delete failed/);
+const disk=new Map([['trades',[{id:'old'}]]]);
+const store={get:(k,d)=>structuredClone(disk.get(k)??d),set:(k,v)=>disk.set(k,structuredClone(v))};
+const localA=local(store,true,'a'),localB=local(store,true,'b');
+await assert.rejects(local(store,true,'').all('trades'),/identity unavailable/);
+await localA.put('trades',{id:'demo'});
+await localA.patch('trades','demo',{note:'A'});
+assert.deepEqual(await localB.all('trades'),[]);
+assert.deepEqual(await localA.all('trades'),[{id:'demo',note:'A'}]);
+assert.deepEqual(await local(store,false).all('trades'),[{id:'old'}]);
 
 // Exercise the actual Firebase login callback in memory, without Firebase SDK or real records.
 const cloud=new Map(), writes=[];
@@ -55,17 +65,20 @@ const F={
 };
 const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('test@example.org'));
 const hash=Buffer.from(digest).toString('hex');
-const session=new Function('F','ACCESS_SYNC_HASH',`
+const makeSession=new Function('F','ACCESS_SYNC_HASH','accessUser',`
   const ACCESS_PREVIEW=true, LocalDB={all(){throw Error('Unexpected browser migration')}};
   const Store={get(){throw Error('Unexpected local read')},set(){throw Error('Unexpected local write')}};
   let DB=LocalDB, authEpoch=0, AUTH_WAIT=false, TR, WL, WLISTS, PRE, PB, JO_OK, JX, JO;
   const drawn={}, DRAW={journal:{},screener:{}}, btn={}, fs={}, watchNotes=new Map(), WL_DEF=[];
   const $=()=>({classList:{add(){},remove(){}}}), authSignedOut=()=>{}, wlStars=()=>{}, wlReload=()=>{};
-  const JO_DEF={strat:[],mood:[]}, auth={}, A={onAuthStateChanged(_,fn){this.login=fn}};
-  ${part('async function privateSyncAllowed(', '// true until Firebase')}
+  const JO_DEF={strat:[],mood:[]}, auth={}, wlMsg=()=>{}, A={
+    onAuthStateChanged(_,fn){this.login=fn},async signOut(){auth.currentUser=null;await this.login(null)}
+  };
+  ${part('async function accessEmailHash(', '// true until Firebase')}
   ${part('A.onAuthStateChanged(auth, async user=>{','\n}\nconst CFG=')}
-  return {login:A.login,account,db:()=>DB};
-`)(F,hash);
+  return {login:user=>{auth.currentUser=user;return A.login(user)},account,db:()=>DB,local:()=>DB===LocalDB};
+`);
+const session=makeSession(F,hash,hash);
 const user={uid:'u1',email:'test@example.org',emailVerified:true};
 await session.login(user);
 assert.deepEqual(writes,[]);
@@ -78,10 +91,18 @@ for(const c of ['trades','presets','watch','playbook','pbimg']){
 }
 const before=writes.length, old=session.account();
 await session.login({...user,uid:'u2',email:'other@example.org'});
-assert.deepEqual(await session.account().all('trades'),[]);
+assert.equal(session.local(),true);
 await assert.rejects(old.del('trades','demo'),/account changed/);
-await assert.rejects(session.account().put('watch',{id:'demo'}),/read-only/);
+await session.login({...user,emailVerified:false});
+assert.equal(session.local(),true);
+const reader=makeSession(F,'',hash);
+await reader.login(user);
+assert.equal((await reader.account().all('trades')).length,1);
+await assert.rejects(reader.account().put('watch',{id:'demo'}),/read-only/);
+const stale=session.login(user);
 await session.login(null);
+await stale;
+assert.equal(session.local(),true);
 await session.login(user);
 assert.equal(writes.length,before);
 assert.equal((await session.account().all('trades')).length,1);

@@ -107,14 +107,15 @@ export async function preview(request, env, resolveKeys = signingKeys) {
     if (main) {
       const html = await res.text();
       const marker = 'const ACCESS_PREVIEW=false;';
+      const userMarker = "const ACCESS_USER_HASH='';";
       const syncMarker = "const ACCESS_SYNC_HASH='';";
-      if (html.split(marker).length !== 2 || html.split(syncMarker).length !== 2) return deny(503);
-      body = html.replace(marker, 'const ACCESS_PREVIEW=true;');
-      if (sync) {
-        const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(email));
-        const id = Array.from(new Uint8Array(hash), b=>b.toString(16).padStart(2,'0')).join('');
-        body = body.replace(syncMarker, "const ACCESS_SYNC_HASH='"+id+"';");
-      }
+      if ([marker,userMarker,syncMarker].some(m=>html.split(m).length !== 2)) return deny(503);
+      // Scope remembered sign-ins to the verified visitor, independently of write permission.
+      const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(email));
+      const id = Array.from(new Uint8Array(hash), b=>b.toString(16).padStart(2,'0')).join('');
+      body = html.replace(marker, 'const ACCESS_PREVIEW=true;')
+        .replace(userMarker, "const ACCESS_USER_HASH='"+id+"';");
+      if (sync) body = body.replace(syncMarker, "const ACCESS_SYNC_HASH='"+id+"';");
     }
     return new Response(request.method === 'HEAD' ? null : body, {headers:{...common,'Content-Type':type}});
   } catch { return deny(502); }

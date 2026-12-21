@@ -30,7 +30,9 @@ python -m access.release check
 
 ## 4 · 核對私人紀錄同更新
 
-- 原站先保留本機同雲端備份，唔好將備份放入 repo、Actions 或 Worker。新舊域名嘅瀏覽器資料獨立。本機未同步資料同設定唔會自動搬移。原帳戶登入後逐項核對 Journal 筆數、盈虧、備註、Watchlist、篩選設定、Playbook 同截圖。重載私人站後需要再登入 Google。
+- 原站先保留本機同雲端備份，唔好將備份放入 repo、Actions 或 Worker。新舊域名嘅瀏覽器資料獨立。舊私人測試站如果有未登入 Gmail 時儲存嘅本機紀錄，更新前先匯出。新版按 Access 身份分開本機紀錄，唔會將未標明擁有人嘅舊資料自動分配畀登入者，亦唔會刪除或搬移原有資料。原帳戶登入後逐項核對 Journal 筆數、盈虧、備註、Watchlist、篩選設定、Playbook 同截圖。
+- 私人裝置首次過 Cloudflare Access 後，用相同電郵登入 Google。舊鏡像會由同一網站嘅 [Access 身份端點](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/external-evaluation/) 核對電郵。新 Worker 會直接提供核對值。兩種方式都由 [Firebase SDK](https://firebase.google.com/docs/auth/web/auth-state-persistence) 記住登入，唔影響原站或改變雲端讀寫權限。
+- 試重新整理、關閉再開瀏覽器、切換 Access 帳戶同主動登出。正常應自動恢復同一人嘅登入，其他電郵唔應見到上一位嘅紀錄。網站登出會清除 Firebase 登入狀態，Access 仍然有獨立時限。無痕模式、封鎖瀏覽器儲存、清除網站資料或 Google 撤銷登入後可能要再登入。共用電腦應用獨立瀏覽器設定檔，離開前登出兩邊。
 - 要真實試寫，先準備一個獲准嘅獨立空白測試帳戶。喺測試 Worker 新增 Secret SYNC_TEST_EMAIL，填測試電郵。兩邊白名單加入同一測試電郵。GitHub Variables 加 KCDT_SYNC=test，再手動跑並行測試。只准設定嘅測試帳戶喺 Access 同已驗證 Google 電郵相符時試寫。用測試內容試新增、修改、重載後再登入、第二部裝置讀取同帳戶隔離。唔好改原有紀錄。測試後改返 readonly 再發佈，核對 /_check。呢個寫入開關只控制網站客戶端，伺服器授權由 Firestore rules 負責。
 - 最少核對一輪真正有發佈嘅 Pre-market brief、Intraday econ refresh、Daily update 同盤中基本面快取。比較 Action 完成時間、/_check 嘅 brief、close、version 同網站顯示，確認重載同已打開嘅分頁都收到更新。matching 只代表檔案一致，唔保證最新。cutoverReady 固定為 false，避免自動批准切換。
 

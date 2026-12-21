@@ -1377,6 +1377,7 @@ document.addEventListener('click',e=>{ const b=e.target.closest('button.csort');
 const nyNow = () => new Date(new Date().toLocaleString('en-US',{timeZone:'America/New_York'}));
 // ---------- delayed prices (at least 15 minutes old) from the kcdt-timer Worker; only for looking, no signal uses them ----------
 const ACCESS_PREVIEW=false;
+const ACCESS_USER_HASH='';
 const ACCESS_SYNC_HASH='';
 const LIVE_URL=ACCESS_PREVIEW?location.origin:'https://kcdt-timer.chovy723.workers.dev';
 if(!LIVE_URL) document.documentElement.classList.add('nolive');  // hides the 延遲價 column until the address is set
@@ -2691,27 +2692,58 @@ function renderStocks(){
 // ---------- 自訂條件（finviz 式）----------
 // Each numeric option is ">x", "<x" or "a~b" (inclusive; either side may be blank). Categorical options are [label, test].
 // DB: saved presets and journal trades. Browser copy until the person signs in with Google, then Firestore users/{uid}/{col}/{id}.
+let accessUser='';
+function localRecordKey(col){
+  if(!ACCESS_PREVIEW) return col;
+  if(!accessUser || AUTH_WAIT) throw Error('Access identity unavailable');
+  return 'access.'+accessUser+'.'+col;
+}
 const LocalDB = {
   where: '儲存位置：呢部機嘅瀏覽器（未登入，換機或者清瀏覽器資料會唔見，記得下載備份）',
-  async all(col){return Store.get(col,[])},
-  async put(col,rec){const a=Store.get(col,[]), i=a.findIndex(x=>x.id===rec.id); i<0?a.push(rec):a[i]=rec; Store.set(col,a); if(JSON.stringify(Store.get(col,[]))!==JSON.stringify(a)) throw new Error('full')},
+  async all(col){return Store.get(localRecordKey(col),[])},
+  async put(col,rec){const key=localRecordKey(col), a=Store.get(key,[]), i=a.findIndex(x=>x.id===rec.id); i<0?a.push(rec):a[i]=rec; Store.set(key,a); if(JSON.stringify(Store.get(key,[]))!==JSON.stringify(a)) throw new Error('full')},
   async patch(col,id,fields){
-    const row=Store.get(col,[]).find(x=>x.id===id);
+    const row=Store.get(localRecordKey(col),[]).find(x=>x.id===id);
     if(!row) throw Error('missing record');
     return this.put(col,{...row,...fields});
   },
   async del(col,id){
-    const rows=Store.get(col,null);
+    const key=localRecordKey(col), rows=Store.get(key,null);
     if(!Array.isArray(rows)) throw Error('local read failed');
-    Store.set(col,rows.filter(x=>x.id!==id));
-    const saved=Store.get(col,null);
+    Store.set(key,rows.filter(x=>x.id!==id));
+    const saved=Store.get(key,null);
     if(!Array.isArray(saved)||saved.some(x=>x.id===id)) throw Error('local delete failed');
   }};
 let DB = LocalDB, authEpoch=0;
-async function privateSyncAllowed(user,expected){
-  if(!expected || user.emailVerified!==true || !user.email || !globalThis.crypto?.subtle) return false;
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(user.email.trim().toLowerCase()));
-  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')===expected;
+async function accessEmailHash(email){
+  if(typeof email!=='string' || !email.trim() || !globalThis.crypto?.subtle) return '';
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(email.trim().toLowerCase()));
+  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function accessIdentity(){
+  // The existing read-only mirror only marks ACCESS_PREVIEW.
+  const r=await fetch('/cdn-cgi/access/get-identity',{credentials:'same-origin',cache:'no-store',
+    redirect:'manual',signal:AbortSignal.timeout(8000)});
+  if(r.type==='opaqueredirect' || r.status===401 || r.status===403) return '';
+  if(!r.ok) throw Error('Access check unavailable');
+  const id=await accessEmailHash((await r.json()).email);
+  if(!id) throw Error('Missing Access identity');
+  return id;
+}
+async function sameAccessUser(user,expected){
+  return !!expected && user.emailVerified===true && await accessEmailHash(user.email)===expected;
+}
+function loginApp(initializeApp,A,identity){
+  if(!ACCESS_PREVIEW){
+    const app=initializeApp(FB_CONFIG);
+    return {app,auth:A.getAuth(app)};
+  }
+  if(!/^[a-f0-9]{64}$/.test(identity)) throw Error('Missing Access identity');
+  // Firebase separates persistence by app name. Credentials stay entirely in the SDK.
+  const app=initializeApp(FB_CONFIG,'kcdt-'+identity);
+  const auth=A.initializeAuth(app,{persistence:[A.indexedDBLocalPersistence,A.browserLocalPersistence,
+    A.browserSessionPersistence,A.inMemoryPersistence],popupRedirectResolver:A.browserPopupRedirectResolver});
+  return {app,auth};
 }
 function previewDB(F,col){
   const refuse=async()=>{throw Error('Preview is read-only')};
@@ -2769,12 +2801,33 @@ function authSignedOut(){ PBIMG_CLEAR();
 function authGiveUp(){ if(authEpoch || !AUTH_WAIT) return; AUTH_WAIT=false; if(DRAW.journal.done) jReload(); if(DRAW.screener.done) drawPre(); wlReload() }
 async function initLogin(){
   if(!FB_CONFIG){ authGiveUp(); return }
+  if(ACCESS_PREVIEW){
+    accessUser=ACCESS_USER_HASH || await accessIdentity().catch(()=>'');
+    if(!/^[a-f0-9]{64}$/.test(accessUser)){
+      accessUser='';
+      const retry=$('login');
+      retry.hidden=false; retry.textContent='重試登入'; retry.onclick=()=>location.reload();
+      wlMsg('未能確認 Cloudflare 登入身份，請重新整理再試');
+      return;
+    }
+    // A background tab can outlive a change of Access account in another tab.
+    let checking=false;
+    const recheck=async()=>{
+      if(checking || document.hidden) return;
+      checking=true;
+      try{ if(await accessIdentity()!==accessUser) location.reload() }
+      catch{ /* A transient network failure is not a change of account. */ }
+      finally{ checking=false }
+    };
+    document.addEventListener('visibilitychange',recheck);
+    window.addEventListener('focus',recheck);
+    window.addEventListener('pageshow',e=>{if(e.persisted) recheck()});
+  }
   setTimeout(authGiveUp, 15000);
   const [{initializeApp},A,F] = await Promise.all(['app','auth','firestore'].map(m=>import(FB_SDK+'firebase-'+m+'.js')));
-  const app=initializeApp(FB_CONFIG), auth=ACCESS_PREVIEW?
-    A.initializeAuth(app,{persistence:A.inMemoryPersistence,popupRedirectResolver:A.browserPopupRedirectResolver}):A.getAuth(app);
+  const {app,auth}=loginApp(initializeApp,A,accessUser);
   const fs=F.getFirestore(app), btn=$('login');
-  btn.hidden=false;
+  btn.hidden=ACCESS_PREVIEW;
   btn.onclick=async()=>{ if(btn.disabled) return;
     if(auth.currentUser){ try{ await A.signOut(auth) }catch(e){ wlMsg('登出唔到，遲啲再試') } return }
     btn.disabled=true; const was=btn.textContent; btn.textContent='登入緊…';
@@ -2787,6 +2840,7 @@ async function initLogin(){
   A.onAuthStateChanged(auth, async user=>{
     const epoch=++authEpoch, switched=DB!==LocalDB;
     AUTH_WAIT=!!user;
+    if(ACCESS_PREVIEW) DB=LocalDB;
     if(DRAW.journal.done) jSaveState(true);
     if(switched || user){
       TR=[]; WL=new Map(); watchNotes.clear(); WLISTS=WL_DEF.map(l=>({...l})); PRE=[]; PB=null; JO_OK=false; JX=null;
@@ -2797,12 +2851,22 @@ async function initLogin(){
       if(DRAW.screener.done) $('pre').value='';
       wlStars(); if(drawn.watch) drawWatch();
     }
+    if(ACCESS_PREVIEW && user){
+      const matches=await sameAccessUser(user,accessUser).catch(()=>false);
+      if(epoch!==authEpoch || auth.currentUser!==user) return;
+      if(!matches){
+        wlMsg('請用同 Cloudflare Access 相同嘅 Google 電郵登入');
+        try{await A.signOut(auth)}catch{wlMsg('未能清除登入狀態，請重新整理再試')}
+        if(epoch!==authEpoch) return;
+        user=null;
+        AUTH_WAIT=false;
+      }
+    }
+    btn.hidden=false;
     if(!user){ DB=LocalDB; $('login-who').textContent=''; btn.textContent='用 Gmail 登入'; btn.title=''; $('side-name').textContent='未登入'; $('side-sub').textContent='紀錄存喺呢部機'; $('side-sub').classList.add('local'); $('side-av').textContent='KC'; }
     else {
       const col=c=>F.collection(fs,'users',user.uid,c);
-      if(ACCESS_PREVIEW) DB=previewDB(F,col); // never keep an old writer during async identity verification
-      const readOnly=ACCESS_PREVIEW && !await privateSyncAllowed(user,ACCESS_SYNC_HASH).catch(()=>false);
-      if(epoch!==authEpoch) return;
+      const readOnly=ACCESS_PREVIEW && ACCESS_SYNC_HASH!==accessUser;
       DB=readOnly?previewDB(F,col):{ where:`儲存位置：雲端帳戶 · ${user.email}`,
         async all(c){return (await F.getDocsFromServer(col(c))).docs.map(d=>d.data())},
         async get(c,id){const d=await (ACCESS_PREVIEW?F.getDocFromServer:F.getDoc)(F.doc(col(c),id)); return d.exists()?d.data():null},

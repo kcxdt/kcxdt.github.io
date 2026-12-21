@@ -74,14 +74,17 @@ test('Missing private bindings and invalid quote responses fail closed',async()=
 
 test('Private cloud writes need an explicit mode and the same verified Google account',async()=>{
   const html=readFileSync(new URL('../kcdt/template.html',import.meta.url),'utf8');
-  const allowed=new Function(html.slice(html.indexOf('async function privateSyncAllowed'),html.indexOf('function previewDB('))+
-    'return privateSyncAllowed')();
+  const allowed=new Function(html.slice(html.indexOf('async function accessEmailHash'),html.indexOf('function previewDB('))+
+    'return sameAccessUser')();
   for(const [mode,address,enabled] of [[undefined,'',false],['yes','',false],['test','',false],
       ['test','other@example.org',false],['test','OWNER@example.org',true],['enabled','',true]]){
     const config={...env,KCDT_SYNC:mode,SYNC_TEST_EMAIL:address};
     const response=await run(request('/'),()=>new Response(html,{headers:{'Content-Type':'text/html'}}),config);
     const page=await response.text();
+    const identity=page.match(/const ACCESS_USER_HASH='([0-9a-f]{64})';/)[1];
     const hash=page.match(/const ACCESS_SYNC_HASH='([0-9a-f]*)';/)[1];
+    assert.equal(await allowed({email:'OWNER@example.org',emailVerified:true},identity),true);
+    assert.equal(hash,enabled?identity:'');
     assert.ok(!page.toLowerCase().includes('owner@example.org'));
     assert.equal(await allowed({email:'OWNER@example.org',emailVerified:true},hash),enabled);
     assert.equal(await allowed({email:'owner@example.org',emailVerified:false},hash),false);
@@ -92,7 +95,7 @@ test('Private cloud writes need an explicit mode and the same verified Google ac
 test('Staging never loads an unmarked, write-enabled or redirected page',async()=>{
   const html=readFileSync(new URL('../kcdt/template.html',import.meta.url),'utf8');
   const origin=text=>async()=>new Response(text,{headers:{'Content-Type':'text/html'}});
-  for(const page of ['unrelated',html+html]){
+  for(const page of ['unrelated',html+html,html.replace("const ACCESS_USER_HASH='';",'')]){
     assert.equal((await run(request('/'),origin(page))).status,503);
   }
   const response=await run(request('/'),origin(html));

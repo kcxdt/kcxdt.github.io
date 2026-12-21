@@ -59,7 +59,8 @@ def validate(root):
             if not re.fullmatch(r"20\d\d-\d\d-\d\d", day) or read(f"{group}/{day}.json").get("d") != day:
                 raise ValueError("Missing or mislabeled archive")
     html = (root / "index.html").read_text(encoding="utf-8")
-    if (html.count("const ACCESS_PREVIEW=false;") != 1 or html.count("const ACCESS_SYNC_HASH='';") != 1
+    if (html.count("const ACCESS_PREVIEW=false;") != 1 or html.count("const ACCESS_USER_HASH='';") != 1
+            or html.count("const ACCESS_SYNC_HASH='';") != 1
             or html != site.render(data) or (root / "stocks.js").read_text(encoding="utf-8") != site.pack_stocks(data)):
         raise ValueError("Page does not match this version of KCDT")
     print(f"Checked {len(paths)} assets, {len(symbols)} stocks, close {data['asof']}, brief {data['pm_d']}")
