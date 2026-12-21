@@ -71,6 +71,15 @@ jobs:
           flag="${{ (github.event_name == 'schedule' || inputs.if_due) && '--if-due' || '' }}"
           # one retry for a passing hiccup (Yahoo / Nasdaq timeouts); the brief is only written when it succeeds
           python -m kcdt.premarket $flag || { echo "failed, trying again in 3 minutes"; sleep 180; python -m kcdt.premarket $flag; }
+      - uses: ./.github/actions/kcdt-access
+        if: github.ref == 'refs/heads/main' && github.event.repository.private && steps.pm.outputs.run == 'true'
+        with:
+          mode: private
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env:
+          KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
+          KCDT_SYNC: ${{ vars.KCDT_SYNC }}
       - name: Save the brief
         if: steps.pm.outputs.run == 'true'
         run: |
@@ -86,12 +95,12 @@ jobs:
           path: site
           key: site-${{ github.run_id }}
       - uses: actions/upload-pages-artifact@v5
-        if: steps.pm.outputs.run == 'true'
+        if: steps.pm.outputs.run == 'true' && !github.event.repository.private
         with:
           path: site
   deploy:
     needs: brief
-    if: needs.brief.outputs.run == 'true'
+    if: needs.brief.outputs.run == 'true' && !github.event.repository.private
     runs-on: ubuntu-latest
     environment:
       name: github-pages

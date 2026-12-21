@@ -1,37 +1,44 @@
-# KCDT 獨立 Access 測試站
+# KCDT 私人站發佈及回復
 
-呢個 Worker 只供測試。合併 PR 唔會自動建立 Worker、修改 DNS、邀請朋友或關閉 GitHub Pages。正式站繼續公開，原本個連結仍然用到。
+合併時會用現有快照更新原站程式。唔會改 DNS、Cloudflare Access、Firebase 規則、收費計劃、timer 或排程。GitHub Pages 仍公開。新 Worker 要連埋網站檔案一齊發佈，唔好單獨貼 worker.mjs 去 Dashboard，亦唔好再貼舊版鏡像程式。
 
-測試站通過 [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) 登入，再由 Worker 核對 [Access 簽署嘅登入憑證](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) 同完整電郵。每次讀頁面、JSON、圖表、報價同檢查報告都經過呢兩關。測試站只讀取正式站已發布嘅檔案，同埋現有 timer 嘅延遲報價。佢冇權限觸發更新。瀏覽器收到私人、唔快取嘅回應。
+## 1 · 先驗證現有 Access
 
-## 先喺本機測試
+- 喺 Cloudflare → Workers & Pages → kcdt-access-preview 檢查 Access 保護 **All traffic**，包括固定 workers.dev 網址。關閉額外 Preview URLs 或逐個確認受保護。唔改 kcdt-timer。
+- 喺 Zero Trust → Access controls → Applications 核對應用覆蓋整個主機。Allow 只填獲准嘅完整電郵，唔用 Everyone、Bypass 或全域名。用無痕視窗測試未登入同非白名單帳戶，再睇 [Access authentication logs](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/access-authentication-logs/)。移除使用者時要更新兩邊白名單同撤銷 session。
+- Worker Production 需要 PREVIEW_HOST、TEAM_DOMAIN、ACCESS_AUD 同 ALLOWED_EMAILS。ALLOWED_EMAILS 用 Secret，多個電郵用英文逗號隔開。KCDT_QUOTES 綁定現有 kcdt-timer，唔需要佢嘅 GitHub 權限。先記低可回復嘅 Worker 版本。
+- Firebase Authentication → Settings → Authorized domains 只新增指定私人主機，保留原有域名。Access 管網站入場，Google 登入用於存取自己嘅雲端紀錄。Firestore 安全規則仍要獨立核對 UID。
 
-喺專案根目錄開 PowerShell，使用 Node.js 22 或以上，依次執行以下指令。第一行安裝測試用依賴，第二行用本機產生嘅臨時憑證試登入規則。第三行測網站資料同帳戶隔離。全部都唔會部署。
+## 2 · 離線驗證
+
+喺專案根目錄開 PowerShell，裝好 requirements.txt、pytest 同 Node.js 24 後執行以下指令。最後兩項需要同版本嘅完整 site 目錄。開 PR 嘅測試會喺 GitHub runner 讀現有快照重建，唔會上載 Worker。
 
 ```powershell
-npm.cmd --prefix access ci --ignore-scripts
-npm.cmd --prefix access test
-node tests/test_access_data.mjs
+npm.cmd --prefix access install --ignore-scripts
+python -m pytest -q tests
+node --test access/preview.test.mjs tests/test*.mjs
+python -m access.release check
+.\access\node_modules\.bin\wrangler.cmd versions upload --config access/wrangler.private.json --keep-vars --dry-run
 ```
 
-## 第四階段 · 單獨啟用前嘅設定
+## 3 · 並行測試
 
-要等站主確認測試子域名同部署時間。唔好用正使用中嘅域名、GitHub Pages 或計時器嘅地址做試驗。預留一個未用過嘅子域名，例如 `preview.example.com`。以下步驟只適用於已由 Cloudflare 管理嘅域名。
+1. 用 [個別 Worker 權限](https://developers.cloudflare.com/workers/authorization/workers/) 建立只限 kcdt-access-preview 嘅 Editor token。如介面唔支援指定 Worker，先停低，唔好擴闊到全帳戶。喺 GitHub repo → Settings → Secrets and variables → Actions → Secrets 新增 CLOUDFLARE_ACCOUNT_ID 同 CLOUDFLARE_API_TOKEN。唔好貼入程式、PR、紀錄或對話。
+2. 完成以上核對同合併後，喺同一頁 Variables 加 KCDT_DELIVERY，值填 shadow。KCDT_SYNC 初期留空。去 Actions → Verify private site alongside Pages → Run workflow，揀 main。呢步會更新獨立測試 Worker，原站繼續照常發佈。
+3. 每次原站成功，工作流程會核對 main 最新快照、原站已發佈資料同檔案。候選版本保留現有設定，檢查登入、報價同靜態檔案綁定，再核對冇其他部署搶先改動先啟用。備用排程無新快照會跳過。任何失敗要睇 log，唔好淨係睇綠剔。
+4. 登入後睇 /_check，應見 publicOrigin=false、quotesBound=true、matching=true、sync=false。桌面同手機分別測試網站全部分頁、/data.json、/s/NVDA.json、/h/index.json、/pm/index.json 同 /quotes?s=NVDA。重開無痕視窗，未登入唔應讀到任何內容。核對實際報價時間、盤後標示同原站，保留來源缺值提示。
 
-1. 喺 Cloudflare Dashboard 入 Zero Trust → Access controls → Applications。新增 Self-hosted 應用，保護整個測試主機，包括所有路徑。用 [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) 或已設定嘅登入方式。設定 [Allow 規則](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)，Include → Emails 初期只填站主一個完整電郵。核對冇 Everyone、整個電郵域名、Bypass 或較具體路徑嘅放行政策。
-2. 記低 Zero Trust team domain 同應用嘅 Audience 標籤（AUD）。將 `access/wrangler.example.jsonc` 另存為同目錄嘅 `wrangler.jsonc`。將兩處主機名換成實際測試子域名，填好 TEAM_DOMAIN 同 ACCESS_AUD。TEAM_DOMAIN 只填例如 `team.cloudflareaccess.com`，唔好加協定或斜線。保留 workers_dev 同 preview_urls 為 false。測試站使用[獨立自訂域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。
-3. 只部署 `access` 目錄嘅 Worker，唔好覆蓋 `kcdt-timer`。首次部署未有白名單會拒絕所有人。喺新 Worker 嘅 Settings → Variables and Secrets 新增 Secret `ALLOWED_EMAILS`，填站主完整電郵。日後如要加人，先取得同意，再喺兩邊白名單加相同電郵，Worker 多個電郵用英文逗號分隔。唔好將電郵、密碼、登入碼、Token、交易備份或實際配置提交到 GitHub。
-4. 用無痕視窗試首頁、`/data.json`、`/h/index.json`、`/pm/index.json`、`/quotes?s=NVDA` 同 `/_check`。未登入應先見到 Access 登入頁，未獲准帳戶應被拒絕，站主登入後先可以讀。未合併對應網站程式或首頁識別標記唔匹配時，測試站首頁會回 503。
-5. 喺 [Access authentication logs](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/access-authentication-logs/) 選測試應用，核對登入時間、身份及允許或拒絕結果。呢啲係登入紀錄，唔會記錄逐個頁面嘅操作。Worker 冇另外記錄帳戶、憑證、選股或交易內容。移除使用者時兩邊白名單都要改，並撤銷舊 session。
+## 4 · 核對私人紀錄同更新
 
-## 第五階段 · 正式切換前逐項驗證
+- 原站先保留本機同雲端備份，唔好將備份放入 repo、Actions 或 Worker。新舊域名嘅瀏覽器資料獨立。舊私人測試站如果有未登入 Gmail 時儲存嘅本機紀錄，更新前先匯出。新版按 Access 身份分開本機紀錄，唔會將未標明擁有人嘅舊資料自動分配畀登入者，亦唔會刪除或搬移原有資料。原帳戶登入後逐項核對 Journal 筆數、盈虧、備註、Watchlist、篩選設定、Playbook 同截圖。
+- 私人裝置首次過 Cloudflare Access 後，用相同電郵登入 Google。舊鏡像會由同一網站嘅 [Access 身份端點](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/external-evaluation/) 核對電郵。新 Worker 會直接提供核對值。兩種方式都由 [Firebase SDK](https://firebase.google.com/docs/auth/web/auth-state-persistence) 記住登入，唔影響原站或改變雲端讀寫權限。
+- 試重新整理、關閉再開瀏覽器、切換 Access 帳戶同主動登出。正常應自動恢復同一人嘅登入，其他電郵唔應見到上一位嘅紀錄。網站登出會清除 Firebase 登入狀態，Access 仍然有獨立時限。無痕模式、封鎖瀏覽器儲存、清除網站資料或 Google 撤銷登入後可能要再登入。共用電腦應用獨立瀏覽器設定檔，離開前登出兩邊。
+- 要真實試寫，先準備一個獲准嘅獨立空白測試帳戶。喺測試 Worker 新增 Secret SYNC_TEST_EMAIL，填測試電郵。兩邊白名單加入同一測試電郵。GitHub Variables 加 KCDT_SYNC=test，再手動跑並行測試。只准設定嘅測試帳戶喺 Access 同已驗證 Google 電郵相符時試寫。用測試內容試新增、修改、重載後再登入、第二部裝置讀取同帳戶隔離。唔好改原有紀錄。測試後改返 readonly 再發佈，核對 /_check。呢個寫入開關只控制網站客戶端，伺服器授權由 Firestore rules 負責。
+- 最少核對一輪真正有發佈嘅 Pre-market brief、Intraday econ refresh、Daily update 同盤中基本面快取。比較 Action 完成時間、/_check 嘅 brief、close、version 同網站顯示，確認重載同已打開嘅分頁都收到更新。matching 只代表檔案一致，唔保證最新。cutoverReady 固定為 false，避免自動批准切換。
 
-| 項目 | 需要見到嘅結果 |
-|---|---|
-| 自動更新 | 分別喺盤前、盤中同收市流程完成後睇 `/_check`。matching 應為 true，close、brief、version 內時間亦要同已完成嘅 GitHub Actions 對上。matching 只代表檔案一致，舊快照都可以一致。 |
-| 缺資料 | 對照正式站及測試站嘅歷史日期、待核實事件、延遲價時間同 NQ 缺線。舊快照保持原有缺口，唔好事後重建當時未知嘅數字。 |
-| Gmail | 另行確認後，喺 Firebase Authentication 加入測試站嘅 Authorized domain。Access 同 Firebase 係兩個登入步驟。用原本帳戶喺測試站登入，核對 Journal、Watchlist、篩選條件、Playbook 同圖片。測試站只從伺服器讀取，唔會搬資料或寫入雲端。重載後要再登入 Firebase。實際 Firestore 存取權仍由伺服器規則控制。 |
-| 個人資料 | 不同域名唔共用瀏覽器儲存。保留舊站同本機備份，核對交易筆數、盈虧、備註、清單、策略、截圖同設定。先用獨立測試帳戶驗證重複匯入同帳戶隔離。私人資料唔可以擺入公開 repo 或 GitHub Actions log。 |
-| 阻止分享 | 依家仍然依賴公開 Pages，所以 `cutoverReady` 固定係 false。正式切換要先改為私有來源，處理公開 history 分支、舊 Pages、部署快取、公開報價路徑、測試網址及現有下載副本嘅限制。同步調整讀取正式快照嘅更新流程，再由未登入視窗複驗。 |
+## 5 · 正式切換同回復
 
-未完成以上驗證前保留正式站同原有排程。停用測試時先以 Access 封鎖測試應用，確認無人可讀後再由站主決定後續。唔好先解除登入保護。
+- 以下步驟只供完成核對之後。先確認私人 repo 嘅 Actions 額度、外部 timer 權限、快取保留、history 分支同私人備份。Workflows 仍需要可還原嘅最新 site 快取。如快取失效先停低，保留現有 Worker 版本，切勿用空白內容覆蓋。處理既有公開副本、公開報價端點同下載檔案嘅限制。
+- 暫停並行發佈前等現有任務完成。確認切換窗口後，KCDT_DELIVERY 改為 private，配合 repo 轉為 private 同停用 Pages。私人模式發佈要求兩個條件同時成立。從 main 跑 Publish website from saved data，核對登入、資料版本同報價。最後核准先將 KCDT_SYNC 改成 enabled 再發佈。唔好自行移除原域名，保留未搬移本機資料嘅回復方法。
+- 用未登入視窗複驗原網址、JSON、history、舊 Worker 版本 URL 同私人站，檢查未授權讀取。獨立 Access 唔能夠收回已下載嘅公開資料。
+- 並行測試有問題，清空 KCDT_DELIVERY、等發佈停止，再去 Workers & Pages → kcdt-access-preview → Deployments 揀返之前驗證過嘅版本。正式切換後只回復可獨立運行嘅私人版本。舊鏡像依賴 Pages，唔適合用嚟回復私人站。唔重新公開 repo，唔用舊備份蓋過新雲端資料。

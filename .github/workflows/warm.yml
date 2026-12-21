@@ -44,6 +44,13 @@ jobs:
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/cache/restore@v5
+        if: github.event.repository.private && steps.due.outputs.run == 'true'
+        with:
+          path: site
+          key: site-latest
+          restore-keys: site-
+          fail-on-cache-miss: true
       - uses: actions/setup-python@v6
         if: steps.due.outputs.run == 'true'
         with:
@@ -54,6 +61,7 @@ jobs:
       - if: steps.due.outputs.run == 'true'
         env:
           KCDT_MODE: warm
+          KCDT_SNAPSHOT: ${{ github.event.repository.private && 'site' || '' }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           python -m kcdt

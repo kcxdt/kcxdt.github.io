@@ -12,6 +12,12 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'access/**'
+      - '.github/actions/kcdt-access/**'
+      - '.github/workflows/access-shadow.yml'
+      - 'kcdt/template.html'
+      - 'kcdt/snapshot_reader.py'
+      - 'tests/test_private_site.py'
       - '.github/workflows/daily.yml'
       - '.github/workflows/publish.yml'
       - 'kcdt/__main__.py'
@@ -48,9 +54,24 @@ jobs:
           restore-keys: site-
           fail-on-cache-miss: true
       - name: Verify published snapshot and rebuild the UI
+        env:
+          KCDT_SNAPSHOT: ${{ github.event.repository.private && 'site' || '' }}
         run: python -m kcdt.republish
+      - uses: ./.github/actions/kcdt-access
+        if: github.event_name == 'pull_request'
+        with:
+          mode: check
+      - uses: ./.github/actions/kcdt-access
+        if: github.ref == 'refs/heads/main' && github.event.repository.private
+        with:
+          mode: private
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env:
+          KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
+          KCDT_SYNC: ${{ vars.KCDT_SYNC }}
       - uses: actions/upload-pages-artifact@v5
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && !github.event.repository.private
         with:
           path: site
       - uses: actions/cache/save@v5
@@ -61,7 +82,7 @@ jobs:
 
   deploy:
     needs: render
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
     permissions:
       pages: write
       id-token: write

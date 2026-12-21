@@ -1,4 +1,7 @@
 """Read versioned Pages snapshots without mixing edge caches across deployments."""
+import json
+import os
+from pathlib import Path
 import time
 from urllib.parse import urljoin
 
@@ -26,6 +29,17 @@ def matches(version, payload):
 
 def published(url, *, timeout=(3, 6), expected=None):
     """On disagreement, retry with fresh cache keys and a different encoding variant."""
+    if root := os.environ.get("KCDT_SNAPSHOT"):
+        # Private workflows restore the previous release before generating new files.
+        # Never fetch a decommissioned public hostname on a cache error.
+        filename = url.rsplit("/", 1)[-1]
+        if filename not in {"data.json", "updates.json"}:
+            raise ValueError("Unexpected snapshot file")
+        version = json.loads((Path(root) / "version.json").read_text(encoding="utf-8"))
+        data = json.loads((Path(root) / filename).read_text(encoding="utf-8"))
+        if not matches(version, data) or (expected is not None and data != expected):
+            raise ValueError("Private snapshot did not match the saved release")
+        return data
     manifest = urljoin(url, "version.json")
     for attempt in range(3):
         if attempt:
