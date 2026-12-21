@@ -77,6 +77,9 @@ jobs:
           mode: private
           account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env:
+          KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
+          KCDT_SYNC: ${{ vars.KCDT_SYNC }}
       - name: Save the brief
         if: steps.pm.outputs.run == 'true'
         run: |

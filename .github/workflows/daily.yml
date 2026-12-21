@@ -97,6 +97,9 @@ jobs:
           mode: private
           account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env:
+          KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
+          KCDT_SYNC: ${{ vars.KCDT_SYNC }}
       - name: Save today's snapshot
         if: github.ref == 'refs/heads/main' && steps.build.outputs.run == 'true'
         run: |

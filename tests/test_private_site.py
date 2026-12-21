@@ -35,6 +35,14 @@ def test_private_config_cannot_serve_files_before_access():
     assert cfg["services"] == [{"binding": "KCDT_QUOTES", "service": "kcdt-timer"}]
 
 
+def test_repository_vars_are_passed_from_workflows_only():
+    assert "vars." not in Path(".github/actions/kcdt-access/action.yml").read_text(encoding="utf-8")
+    for name in ("access-shadow", "daily", "premarket", "econ", "publish"):
+        workflow = Path(f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+        for variable in ("KCDT_DELIVERY", "KCDT_SYNC"):
+            assert variable + ": ${{ vars." + variable + " }}" in workflow
+
+
 def test_no_unexpected_files_or_credentials_in_assets(tmp_path):
     (tmp_path / ".env").write_text("no secrets")
     with pytest.raises(ValueError, match="Unexpected"):

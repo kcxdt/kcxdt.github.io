@@ -67,6 +67,9 @@ jobs:
           mode: private
           account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env:
+          KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
+          KCDT_SYNC: ${{ vars.KCDT_SYNC }}
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && !github.event.repository.private
         with:

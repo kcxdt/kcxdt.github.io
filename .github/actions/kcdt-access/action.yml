@@ -27,8 +27,6 @@ runs:
     - shell: bash
       env:
         MODE: ${{ inputs.mode }}
-        KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
-        KCDT_SYNC: ${{ vars.KCDT_SYNC }}
         PRIVATE_REPO: ${{ github.event.repository.private }}
         CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account }}
         CLOUDFLARE_API_TOKEN: ${{ inputs.token }}
