@@ -61,7 +61,7 @@ jobs:
       pages: write
       id-token: write
     environment:
-      name: github-pages
+      name: ${{ github.event.repository.private && 'kcdt-access' || 'github-pages' }}
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
@@ -94,15 +94,21 @@ jobs:
             exit 0
           fi
           python -m kcdt.refresh publish feed.json
+      - uses: ./.github/actions/kcdt-access
+        if: github.ref == 'refs/heads/main' && github.event.repository.private && steps.merge.outputs.publish == 'true'
+        with:
+          mode: private
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - uses: actions/cache/save@v5
         if: steps.merge.outputs.publish == 'true'
         with:
           path: site
           key: site-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v5
-        if: steps.merge.outputs.publish == 'true'
+        if: steps.merge.outputs.publish == 'true' && !github.event.repository.private
         with:
           path: site
       - id: deployment
-        if: steps.merge.outputs.publish == 'true'
+        if: steps.merge.outputs.publish == 'true' && !github.event.repository.private
         uses: actions/deploy-pages@v5

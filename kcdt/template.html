@@ -1377,6 +1377,7 @@ document.addEventListener('click',e=>{ const b=e.target.closest('button.csort');
 const nyNow = () => new Date(new Date().toLocaleString('en-US',{timeZone:'America/New_York'}));
 // ---------- delayed prices (at least 15 minutes old) from the kcdt-timer Worker; only for looking, no signal uses them ----------
 const ACCESS_PREVIEW=false;
+const ACCESS_SYNC_HASH='';
 const LIVE_URL=ACCESS_PREVIEW?location.origin:'https://kcdt-timer.chovy723.workers.dev';
 if(!LIVE_URL) document.documentElement.classList.add('nolive');  // hides the 延遲價 column until the address is set
 // the stock page's ticker from #s/NVDA or #s/NVDA@2026-10-29 (opened from a history date); pageEtf() for #e/NVDL
@@ -2707,6 +2708,11 @@ const LocalDB = {
     if(!Array.isArray(saved)||saved.some(x=>x.id===id)) throw Error('local delete failed');
   }};
 let DB = LocalDB, authEpoch=0;
+async function privateSyncAllowed(user,expected){
+  if(!expected || user.emailVerified!==true || !user.email || !globalThis.crypto?.subtle) return false;
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(user.email.trim().toLowerCase()));
+  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')===expected;
+}
 function previewDB(F,col){
   const refuse=async()=>{throw Error('Preview is read-only')};
   return {where:'測試站 · 雲端唯讀（唔會搬移本機紀錄）',readOnly:true,
@@ -2794,9 +2800,12 @@ async function initLogin(){
     if(!user){ DB=LocalDB; $('login-who').textContent=''; btn.textContent='用 Gmail 登入'; btn.title=''; $('side-name').textContent='未登入'; $('side-sub').textContent='紀錄存喺呢部機'; $('side-sub').classList.add('local'); $('side-av').textContent='KC'; }
     else {
       const col=c=>F.collection(fs,'users',user.uid,c);
-      DB=ACCESS_PREVIEW?previewDB(F,col):{ where:`儲存位置：雲端帳戶 · ${user.email}`,
+      if(ACCESS_PREVIEW) DB=previewDB(F,col); // never keep an old writer during async identity verification
+      const readOnly=ACCESS_PREVIEW && !await privateSyncAllowed(user,ACCESS_SYNC_HASH).catch(()=>false);
+      if(epoch!==authEpoch) return;
+      DB=readOnly?previewDB(F,col):{ where:`儲存位置：雲端帳戶 · ${user.email}`,
         async all(c){return (await F.getDocsFromServer(col(c))).docs.map(d=>d.data())},
-        async get(c,id){const d=await F.getDoc(F.doc(col(c),id)); return d.exists()?d.data():null},
+        async get(c,id){const d=await (ACCESS_PREVIEW?F.getDocFromServer:F.getDoc)(F.doc(col(c),id)); return d.exists()?d.data():null},
         async patch(c,id,fields){await F.updateDoc(F.doc(col(c),id),fields)},
         async put(c,rec){await F.setDoc(F.doc(col(c),rec.id),rec)},
         async del(c,id){await F.deleteDoc(F.doc(col(c),id))}};
@@ -2805,7 +2814,7 @@ async function initLogin(){
       // first sign-in on this browser: move what was saved here into the account
       const dest=account();
       let moved=0;
-      const collections=DB.readOnly?[]:['trades','presets','watch'];
+      const collections=ACCESS_PREVIEW?[]:['trades','presets','watch'];
       for(const c of collections){
         if(!dest.valid()) return;
         const mine=await LocalDB.all(c);
@@ -2820,7 +2829,7 @@ async function initLogin(){
           Store.set(c,Store.get(c,[]).filter(r=>copied.get(r.id)!==JSON.stringify(r)))
         }catch(e){ if(!dest.valid()) return; wlMsg('未能完成同步，已保留未搬移嘅本機副本，請稍後再登入核對。'); console.warn('could not move', c, e) } }
       if(epoch!==authEpoch) return;
-      if(!DB.readOnly && Store.get('migrationUid',null)===user.uid && collections.every(c=>!Store.get(c,[]).length)) Store.set('migrationUid',null);
+      if(!ACCESS_PREVIEW && Store.get('migrationUid',null)===user.uid && collections.every(c=>!Store.get(c,[]).length)) Store.set('migrationUid',null);
       if(DB.readOnly) $('side-sub').textContent='測試站 · 雲端唯讀';
       AUTH_WAIT=false;
       if(moved) $('loginmsg').textContent=`已將呢部機 ${moved} 項紀錄搬咗上你個帳戶`;
@@ -2989,8 +2998,8 @@ async function wlReload(){ const ctx=account('watch'); if(AUTH_WAIT){ wlStars();
   try{ const rows=await ctx.all('watch'); if(!ctx.valid()) return; const m=rows.find(r=>r.id==='_lists');
     let ls=rows.filter(r=>String(r.id).startsWith('_l_')).map(r=>({id:r.id.slice(3), n:r.n, o:r.o??0, saved:true}));
     if(m&&m.lists){
-      for(const [i,l] of m.lists.entries()) if(!ls.some(x=>x.id===l.id)){ const x={id:l.id, n:l.n, o:i}; if(!DB.readOnly) await ctx.put('watch',{id:'_l_'+l.id, n:l.n, o:i, upd:Date.now()}); x.saved=true; ls.push(x) }
-      if(!DB.readOnly) await ctx.del('watch','_lists') }
+      for(const [i,l] of m.lists.entries()) if(!ls.some(x=>x.id===l.id)){ const x={id:l.id, n:l.n, o:i}; if(!ACCESS_PREVIEW) await ctx.put('watch',{id:'_l_'+l.id, n:l.n, o:i, upd:Date.now()}); x.saved=true; ls.push(x) }
+      if(!ACCESS_PREVIEW) await ctx.del('watch','_lists') }
     if(!ctx.valid()) return;
     ls.sort((a,b)=>a.o-b.o||a.id.localeCompare(b.id));
     WLISTS=ls.length?ls:WL_DEF.map(l=>({...l})); WL=new Map(rows.filter(r=>!String(r.id).startsWith('_')).map(r=>[r.id,r])); WL_ERR=false }

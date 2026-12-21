@@ -1,0 +1,68 @@
+name: Verify private site alongside Pages
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Daily update', 'Pre-market brief', 'Intraday econ refresh', 'Publish website from saved data']
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# The public writers never wait for this workflow. Always read the latest site
+# from main, never event artifacts, PR source, or a user-supplied ref.
+concurrency:
+  group: kcdt-access-shadow
+  queue: max
+
+jobs:
+  shadow:
+    if: >-
+      github.repository == 'kcxdt/kcxdt.github.io' && !github.event.repository.private &&
+      github.ref == 'refs/heads/main' && vars.KCDT_DELIVERY == 'shadow' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        contains(fromJSON('["schedule","push","workflow_dispatch"]'), github.event.workflow_run.event)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/cache/restore@v5
+        id: saved
+        with:
+          path: site
+          key: site-latest
+          restore-keys: site-
+          fail-on-cache-miss: true
+      - name: Ignore backup triggers that did not publish a new build
+        id: due
+        shell: bash
+        env:
+          CACHE_KEY: ${{ steps.saved.outputs.cache-matched-key }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          if [[ -z "$SOURCE_RUN" || "$CACHE_KEY" == "site-$SOURCE_RUN" || "$CACHE_KEY" == "site-$SOURCE_RUN-$SOURCE_ATTEMPT" ]]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "No new release for this run or a newer snapshot is available." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-python@v6
+        if: steps.due.outputs.run == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+      - if: steps.due.outputs.run == 'true'
+        run: pip install -r requirements.txt
+      - uses: ./.github/actions/kcdt-access
+        if: steps.due.outputs.run == 'true'
+        with:
+          mode: shadow
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

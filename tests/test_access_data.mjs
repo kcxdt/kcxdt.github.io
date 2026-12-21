@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-const template=readFileSync(new URL('../kcdt/template.html',import.meta.url),'utf8');
+const template=readFileSync(new URL('../kcdt/template.html',import.meta.url),'utf8').replaceAll('\r\n','\n');
 function part(a,b){
   const start=template.indexOf(a),end=template.indexOf(b,start+1);
   assert.ok(start>=0&&end>start);
@@ -42,4 +42,48 @@ assert.ok(!migrationConfirmed({id:1,upd:2,note:'local'},{id:1,upd:2,note:'cloud'
 const blocked=new Function('Store',part('const LocalDB =','let DB = LocalDB')+'return LocalDB')(
   {get:()=>[{id:'A'}],set:()=>{}});
 await assert.rejects(blocked.del('trades','A'),/delete failed/);
+
+// Exercise the actual Firebase login callback in memory, without Firebase SDK or real records.
+const cloud=new Map(), writes=[];
+const F={
+  collection:(_,p,uid,c)=>[p,uid,c].join('/'),doc:(path,id)=>path+'/'+id,
+  getDocsFromServer:async path=>({docs:[...cloud].filter(([k])=>k.startsWith(path+'/')).map(([,v])=>({data:()=>v}))}),
+  getDocFromServer:async key=>({exists:()=>cloud.has(key),data:()=>cloud.get(key)}),
+  setDoc:async (key,v)=>{writes.push(key);cloud.set(key,v)},
+  updateDoc:async (key,v)=>{writes.push(key);cloud.set(key,{...cloud.get(key),...v})},
+  deleteDoc:async key=>{writes.push(key);cloud.delete(key)}
+};
+const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('test@example.org'));
+const hash=Buffer.from(digest).toString('hex');
+const session=new Function('F','ACCESS_SYNC_HASH',`
+  const ACCESS_PREVIEW=true, LocalDB={all(){throw Error('Unexpected browser migration')}};
+  const Store={get(){throw Error('Unexpected local read')},set(){throw Error('Unexpected local write')}};
+  let DB=LocalDB, authEpoch=0, AUTH_WAIT=false, TR, WL, WLISTS, PRE, PB, JO_OK, JX, JO;
+  const drawn={}, DRAW={journal:{},screener:{}}, btn={}, fs={}, watchNotes=new Map(), WL_DEF=[];
+  const $=()=>({classList:{add(){},remove(){}}}), authSignedOut=()=>{}, wlStars=()=>{}, wlReload=()=>{};
+  const JO_DEF={strat:[],mood:[]}, auth={}, A={onAuthStateChanged(_,fn){this.login=fn}};
+  ${part('async function privateSyncAllowed(', '// true until Firebase')}
+  ${part('A.onAuthStateChanged(auth, async user=>{','\n}\nconst CFG=')}
+  return {login:A.login,account,db:()=>DB};
+`)(F,hash);
+const user={uid:'u1',email:'test@example.org',emailVerified:true};
+await session.login(user);
+assert.deepEqual(writes,[]);
+for(const c of ['trades','presets','watch','playbook','pbimg']){
+  const ctx=session.account();
+  await ctx.put(c,{id:'demo',value:1});
+  await ctx.patch(c,'demo',{value:2});
+  assert.deepEqual(await ctx.all(c),[{id:'demo',value:2}]);
+  assert.equal((await session.db().get(c,'demo')).value,2);
+}
+const before=writes.length, old=session.account();
+await session.login({...user,uid:'u2',email:'other@example.org'});
+assert.deepEqual(await session.account().all('trades'),[]);
+await assert.rejects(old.del('trades','demo'),/account changed/);
+await assert.rejects(session.account().put('watch',{id:'demo'}),/read-only/);
+await session.login(null);
+await session.login(user);
+assert.equal(writes.length,before);
+assert.equal((await session.account().all('trades')).length,1);
+assert.ok(writes.every(key=>key.startsWith('users/u1/')));
 console.log('archive identity, retry, Gmail preview and migration checks passed');

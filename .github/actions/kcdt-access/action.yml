@@ -1,0 +1,36 @@
+name: Check or publish the KCDT Access site
+description: Validate a complete snapshot and upload only to the existing isolated Worker.
+inputs:
+  mode:
+    required: true
+    description: check, shadow or private
+  account:
+    required: false
+    description: Cloudflare account ID
+  token:
+    required: false
+    description: Editor token limited to the Access Worker
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+        package-manager-cache: false
+    - shell: bash
+      run: |
+        npm ci --prefix access --ignore-scripts --no-audit --no-fund
+        node --test access/preview.test.mjs tests/test*.mjs
+        access/node_modules/.bin/wrangler versions upload --dry-run --config access/wrangler.private.json --keep-vars
+      env:
+        WRANGLER_SEND_METRICS: 'false'
+    - shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        KCDT_DELIVERY: ${{ vars.KCDT_DELIVERY }}
+        KCDT_SYNC: ${{ vars.KCDT_SYNC }}
+        PRIVATE_REPO: ${{ github.event.repository.private }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.token }}
+        WRANGLER_SEND_METRICS: 'false'
+      run: python -m access.release "$MODE"

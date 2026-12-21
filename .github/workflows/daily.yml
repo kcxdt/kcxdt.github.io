@@ -60,9 +60,20 @@ jobs:
           else
             git init --quiet -b history hist && git -C hist remote add origin "$url"
           fi
+      - uses: actions/cache/restore@v5
+        if: github.event.repository.private
+        with:
+          path: site
+          key: site-latest
+          restore-keys: site-
+          fail-on-cache-miss: true
+      - name: Keep the previous private snapshot separate from the new build
+        if: github.event.repository.private
+        run: python -c "from pathlib import Path; Path('site').rename('prior-site')"
       - id: build
         name: Build the site
         env:
+          KCDT_SNAPSHOT: ${{ github.event.repository.private && 'prior-site' || '' }}
           KCDT_HISTORY: hist
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           KCDT_MODE: close
@@ -77,7 +88,15 @@ jobs:
           fail-on-cache-miss: true
       - name: Verify same-session close and keep the original timestamps
         if: steps.build.outputs.run == 'reuse'
+        env:
+          KCDT_SNAPSHOT: ${{ github.event.repository.private && 'prior-site' || '' }}
         run: python -m kcdt.republish --same-close
+      - uses: ./.github/actions/kcdt-access
+        if: github.ref == 'refs/heads/main' && github.event.repository.private && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
+        with:
+          mode: private
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Save today's snapshot
         if: github.ref == 'refs/heads/main' && steps.build.outputs.run == 'true'
         run: |
@@ -93,12 +112,12 @@ jobs:
           path: site
           key: site-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v5
-        if: github.ref == 'refs/heads/main' && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
+        if: github.ref == 'refs/heads/main' && !github.event.repository.private && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
         with:
           path: site
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main' && (needs.build.outputs.run == 'true' || needs.build.outputs.run == 'reuse')
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private && (needs.build.outputs.run == 'true' || needs.build.outputs.run == 'reuse')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -128,7 +147,7 @@ jobs:
             gh issue create --label update-failed --title "KCDT daily update failed" --assignee "$NOTIFY" \
               --body "@$NOTIFY 今日自動更新失敗，網站仍然顯示上次嘅數據。Log: $RUN_URL"
           fi
-      - if: needs.build.outputs.run == 'true' && needs.build.result == 'success' && needs.deploy.result == 'success'
+      - if: needs.build.outputs.run == 'true' && needs.build.result == 'success' && (needs.deploy.result == 'success' || github.event.repository.private)
         run: |
           for n in $(gh issue list --label update-failed --state open --json number -q '.[].number'); do
             gh issue close "$n" --comment "Fixed: $RUN_URL"

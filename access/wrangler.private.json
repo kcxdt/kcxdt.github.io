@@ -1,0 +1,16 @@
+{
+  "name": "kcdt-access-preview",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-21",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "assets": {
+    "directory": "../site",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "services": [{"binding": "KCDT_QUOTES", "service": "kcdt-timer"}]
+}
