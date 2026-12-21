@@ -1376,7 +1376,8 @@ document.addEventListener('click',e=>{ const b=e.target.closest('button.csort');
 // ---------- update times, stale data warning ----------
 const nyNow = () => new Date(new Date().toLocaleString('en-US',{timeZone:'America/New_York'}));
 // ---------- delayed prices (at least 15 minutes old) from the kcdt-timer Worker; only for looking, no signal uses them ----------
-const LIVE_URL='https://kcdt-timer.chovy723.workers.dev';  // the Worker's address, e.g. https://kcdt-timer.<name>.workers.dev ; empty = the feature stays hidden
+const ACCESS_PREVIEW=false;
+const LIVE_URL=ACCESS_PREVIEW?location.origin:'https://kcdt-timer.chovy723.workers.dev';
 if(!LIVE_URL) document.documentElement.classList.add('nolive');  // hides the 延遲價 column until the address is set
 // the stock page's ticker from #s/NVDA or #s/NVDA@2026-10-29 (opened from a history date); pageEtf() for #e/NVDL
 const pageSym=()=>location.hash.startsWith('#s/')?decodeURIComponent(location.hash.slice(3)).split('@')[0]:null;
@@ -1948,9 +1949,10 @@ function ovChart(m, cw){
 // technical flip, only got in because its fundamentals were filled in or updated, so it is not a new signal
 let YKC=null, ykcAsked=false;
 function loadYKC(){ if(ykcAsked) return; ykcAsked=true;
-  fetch('h/index.json',{cache:'no-cache'}).then(r=>r.json()).then(h=>{ const d=(h||[]).filter(x=>x<D.asof).pop(); if(!d) throw 0;
-    return fetch(`h/${d}.json`).then(r=>r.json()) }).then(x=>{ YKC=new Set((x.kc||[]).map(r=>r[0]));
-    if(drawn.overview) DRAW.overview(); if(drawn.ideas) drawChanges() }).catch(()=>{}) }
+  reportJSON('h/index.json').then(h=>{ const d=h.filter(x=>x<D.asof).pop();
+    if(!d||archiveGaps([d,D.asof]).length) return null;
+    return hxGet(d) }).then(x=>{ if(!x) return; YKC=new Set(x.kc.map(r=>r[0]));
+    if(drawn.overview) DRAW.overview(); if(drawn.ideas) drawChanges() }).catch(()=>{ykcAsked=false}) }
 function kcMoves(){
   const M={cin:[],cout:[],din:[],dout:[]}; if(!READY) return M;
   S.forEach(s=>{ if(s.fill||s.vol==null||s.prevMissing) return; const k=kcFlip(s), now=passKC(s);
@@ -2697,8 +2699,28 @@ const LocalDB = {
     if(!row) throw Error('missing record');
     return this.put(col,{...row,...fields});
   },
-  async del(col,id){Store.set(col,Store.get(col,[]).filter(x=>x.id!==id))}};
+  async del(col,id){
+    const rows=Store.get(col,null);
+    if(!Array.isArray(rows)) throw Error('local read failed');
+    Store.set(col,rows.filter(x=>x.id!==id));
+    const saved=Store.get(col,null);
+    if(!Array.isArray(saved)||saved.some(x=>x.id===id)) throw Error('local delete failed');
+  }};
 let DB = LocalDB, authEpoch=0;
+function previewDB(F,col){
+  const refuse=async()=>{throw Error('Preview is read-only')};
+  return {where:'測試站 · 雲端唯讀（唔會搬移本機紀錄）',readOnly:true,
+    async all(c){return (await F.getDocsFromServer(col(c))).docs.map(d=>d.data())},
+    async get(c,id){const d=await F.getDocFromServer(F.doc(col(c),id)); return d.exists()?d.data():null},
+    patch:refuse,put:refuse,del:refuse};
+}
+// Called only after all newer local writes succeeded. Firestore can return keys in another order.
+function migrationConfirmed(local,remote){
+  if(!remote || (local.upd||0)>(remote.upd||0)) return true;
+  const canonical=(_,v)=>v && typeof v==='object'&&!Array.isArray(v)?
+    Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v;
+  return JSON.stringify(local,canonical)===JSON.stringify(remote,canonical);
+}
 function migrationAllowed(uid){
   const owner=Store.get('migrationUid',null);
   if(owner && owner!==uid) return false;
@@ -2726,7 +2748,7 @@ function loadErr(id, on, text, retry){ const e=$(id); e.hidden=!on; if(!on) retu
   e.querySelector('button').onclick=async b=>{ b.target.disabled=true; b.target.textContent='讀取緊…'; await retry() } }
 const LOGIN_ERR={'auth/popup-closed-by-user':'已取消登入','auth/cancelled-popup-request':'已取消登入','auth/user-cancelled':'已取消登入',
   'auth/network-request-failed':'登入唔到：網絡有問題，遲啲再試','auth/too-many-requests':'試得太多次，等一陣再登入',
-  'auth/unauthorized-domain':'呢個網址未獲准用 Gmail 登入，請用 kcxdt.github.io 開','auth/web-storage-unsupported':'呢個瀏覽器封鎖咗登入需要嘅儲存，請用 Safari 或 Chrome 開',
+  'auth/unauthorized-domain':'呢個網址未獲准用 Gmail 登入，請先核對 Firebase 授權網域','auth/web-storage-unsupported':'呢個瀏覽器封鎖咗登入需要嘅儲存，請用 Safari 或 Chrome 開',
   'auth/operation-not-supported-in-this-environment':'呢個 app 內置瀏覽器唔支援 Gmail 登入，請用 Safari 或 Chrome 開'};
 const FB_CONFIG = { // KC's Firebase web app (public identifiers, not secrets; access is enforced by firestore.rules)
   apiKey: "AIzaSyA-sJb7y9GnC0xfhICiCpA6S4qeQO8Ys8E", authDomain: "kcdt-14ca6.firebaseapp.com", projectId: "kcdt-14ca6",
@@ -2743,7 +2765,9 @@ async function initLogin(){
   if(!FB_CONFIG){ authGiveUp(); return }
   setTimeout(authGiveUp, 15000);
   const [{initializeApp},A,F] = await Promise.all(['app','auth','firestore'].map(m=>import(FB_SDK+'firebase-'+m+'.js')));
-  const app=initializeApp(FB_CONFIG), auth=A.getAuth(app), fs=F.getFirestore(app), btn=$('login');
+  const app=initializeApp(FB_CONFIG), auth=ACCESS_PREVIEW?
+    A.initializeAuth(app,{persistence:A.inMemoryPersistence,popupRedirectResolver:A.browserPopupRedirectResolver}):A.getAuth(app);
+  const fs=F.getFirestore(app), btn=$('login');
   btn.hidden=false;
   btn.onclick=async()=>{ if(btn.disabled) return;
     if(auth.currentUser){ try{ await A.signOut(auth) }catch(e){ wlMsg('登出唔到，遲啲再試') } return }
@@ -2770,8 +2794,8 @@ async function initLogin(){
     if(!user){ DB=LocalDB; $('login-who').textContent=''; btn.textContent='用 Gmail 登入'; btn.title=''; $('side-name').textContent='未登入'; $('side-sub').textContent='紀錄存喺呢部機'; $('side-sub').classList.add('local'); $('side-av').textContent='KC'; }
     else {
       const col=c=>F.collection(fs,'users',user.uid,c);
-      DB={ where:`儲存位置：雲端帳戶 · ${user.email}`,
-        async all(c){return (await F.getDocs(col(c))).docs.map(d=>d.data())},
+      DB=ACCESS_PREVIEW?previewDB(F,col):{ where:`儲存位置：雲端帳戶 · ${user.email}`,
+        async all(c){return (await F.getDocsFromServer(col(c))).docs.map(d=>d.data())},
         async get(c,id){const d=await F.getDoc(F.doc(col(c),id)); return d.exists()?d.data():null},
         async patch(c,id,fields){await F.updateDoc(F.doc(col(c),id),fields)},
         async put(c,rec){await F.setDoc(F.doc(col(c),rec.id),rec)},
@@ -2781,7 +2805,7 @@ async function initLogin(){
       // first sign-in on this browser: move what was saved here into the account
       const dest=account();
       let moved=0;
-      const collections=['trades','presets','watch'];
+      const collections=DB.readOnly?[]:['trades','presets','watch'];
       for(const c of collections){
         if(!dest.valid()) return;
         const mine=await LocalDB.all(c);
@@ -2791,11 +2815,13 @@ async function initLogin(){
           // same record on both sides (edited offline after an earlier sign-in): keep the newer edit
           for(const r of mine){ const o=have.get(r.id); if(!o || (r.upd||0)>(o.upd||0)){await dest.put(c,r); moved++} }
           if(!dest.valid()) return;
-          const copied=new Map(mine.map(r=>[r.id,JSON.stringify(r)]));
+          const copied=new Map(mine.filter(r=>migrationConfirmed(r,have.get(r.id))).map(r=>[r.id,JSON.stringify(r)]));
+          if(copied.size<mine.length) wlMsg('同一項紀錄有不同版本，已保留本機副本，請先核對備份。');
           Store.set(c,Store.get(c,[]).filter(r=>copied.get(r.id)!==JSON.stringify(r)))
-        }catch(e){ if(!dest.valid()) return; console.warn('could not move', c, e) } }
+        }catch(e){ if(!dest.valid()) return; wlMsg('未能完成同步，已保留未搬移嘅本機副本，請稍後再登入核對。'); console.warn('could not move', c, e) } }
       if(epoch!==authEpoch) return;
-      if(Store.get('migrationUid',null)===user.uid && collections.every(c=>!Store.get(c,[]).length)) Store.set('migrationUid',null);
+      if(!DB.readOnly && Store.get('migrationUid',null)===user.uid && collections.every(c=>!Store.get(c,[]).length)) Store.set('migrationUid',null);
+      if(DB.readOnly) $('side-sub').textContent='測試站 · 雲端唯讀';
       AUTH_WAIT=false;
       if(moved) $('loginmsg').textContent=`已將呢部機 ${moved} 項紀錄搬咗上你個帳戶`;
     }
@@ -2962,9 +2988,9 @@ function wlStars(){ document.querySelectorAll('.star[data-w]').forEach(b=>{const
 async function wlReload(){ const ctx=account('watch'); if(AUTH_WAIT){ wlStars(); if(drawn.watch) drawWatch(); return }
   try{ const rows=await ctx.all('watch'); if(!ctx.valid()) return; const m=rows.find(r=>r.id==='_lists');
     let ls=rows.filter(r=>String(r.id).startsWith('_l_')).map(r=>({id:r.id.slice(3), n:r.n, o:r.o??0, saved:true}));
-    if(m&&m.lists){ // older single-row save: move each list into its own row, then drop the old row
-      for(const [i,l] of m.lists.entries()) if(!ls.some(x=>x.id===l.id)){ const x={id:l.id, n:l.n, o:i}; await ctx.put('watch',{id:'_l_'+l.id, n:l.n, o:i, upd:Date.now()}); x.saved=true; ls.push(x) }
-      await ctx.del('watch','_lists') }
+    if(m&&m.lists){
+      for(const [i,l] of m.lists.entries()) if(!ls.some(x=>x.id===l.id)){ const x={id:l.id, n:l.n, o:i}; if(!DB.readOnly) await ctx.put('watch',{id:'_l_'+l.id, n:l.n, o:i, upd:Date.now()}); x.saved=true; ls.push(x) }
+      if(!DB.readOnly) await ctx.del('watch','_lists') }
     if(!ctx.valid()) return;
     ls.sort((a,b)=>a.o-b.o||a.id.localeCompare(b.id));
     WLISTS=ls.length?ls:WL_DEF.map(l=>({...l})); WL=new Map(rows.filter(r=>!String(r.id).startsWith('_')).map(r=>[r.id,r])); WL_ERR=false }
@@ -3251,10 +3277,35 @@ function pmEcon(b){
 }
 const pmClosed=d=>{const n=nyNow(), t=ymd(n); return t>d||(t===d&&n.getHours()>=((D.earlyCloses||[]).includes(d)?13:16))};
 const reportRequest={pm:0,hx:0};
+function validArchive(path,value){
+  const m=/^(h|pm)\/(index|\d{4}-\d{2}-\d{2})\.json$/.exec(path);
+  if(!m) return true;
+  const pm=m[1]==='pm', day=m[2], latest=pm?D.pm_d:D.asof;
+  if(day==='index'){
+    return Array.isArray(value) && value.every((d,i)=>typeof d==='string' &&
+      /^20\d\d-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) &&
+      new Date(d).toISOString().slice(0,10)===d && (!i||d>value[i-1])) &&
+      (!latest||value.includes(latest));
+  }
+  if(value?.d!==day) return false;
+  const stamp=pm?value.t:value.built, expected=pm?D.pm_t:D.built;
+  if(!Number.isFinite(Date.parse(stamp)) || (day===latest && expected && stamp!==expected)) return false;
+  return pm ? Array.isArray(value.idx) : Array.isArray(value.kc) && !!(value.breadth?.usa||value.breadth?.all);
+}
 async function reportJSON(path,signal){
-  const response=await fetch(path,{cache:'no-cache',signal});
-  if(!response.ok) throw Error(response.status);
-  return response.json();
+  const archive=/^(h|pm)\//.test(path);
+  for(let attempt=0;;attempt++){
+    try{
+      const response=await fetch(path+(attempt?'?retry='+Date.now():''),{
+        cache:attempt?'no-store':'no-cache',signal:signal||AbortSignal.timeout(10000)});
+      if(!response.ok) throw Error(response.status);
+      const value=await response.json();
+      if(!validArchive(path,value)) throw Error('Inconsistent archive');
+      if(path==='h/index.json') return value.filter(d=>d<=D.asof);
+      if(path==='pm/index.json' && D.pm_d) return value.filter(d=>d<=D.pm_d);
+      return value;
+    }catch(e){if(!archive||attempt||signal?.aborted) throw e}
+  }
 }
 async function reportDates(id,view,path){
   const ticket=++reportRequest[id];
@@ -3332,7 +3383,7 @@ const zpill = sc => `<span class="pill p${sc<=4?0:sc<=9?1:2}">${zoneOf(sc)[0]}</
 // from a snapshot the link carries the day (#s/CLMB@2026-10-29), so the stock page can say it shows the latest data, not that day's
 const tkx = (t, d) => BY[t]?`<a class="tk" href="#s/${encodeURIComponent(t)}${d?'@'+d:''}">${t}</a>`:`<span class="num">${t}</span>`;
 const HXC = {};  // snapshots already read: day -> data
-async function hxGet(d){ if(!HXC[d]) HXC[d]=fetch(`h/${d}.json`).then(r=>{ if(!r.ok) throw new Error(r.status); return r.json() }).catch(e=>{ delete HXC[d]; throw e }); return HXC[d] }
+async function hxGet(d){ if(!HXC[d]) HXC[d]=reportJSON(`h/${d}.json`).catch(e=>{ delete HXC[d]; throw e }); return HXC[d] }
 let HXWANT = null;  // the day to open on the 歷史 page (返回 10-29 快照 from a stock page)
 function hxRisk(n, hist){
   const b=hist[hist.length-1], a=hist[hist.length-2], d=a?.score!=null&&b?.score!=null?P100(b.score)-P100(a.score):null;
@@ -3574,6 +3625,13 @@ function econStamp(){
   return '最近核實 '+latest+(D.econ_checked?' · 最後嘗試 '+hkFmt(D.econ_checked):'')+(D.econ_retained?' · 沿用 '+D.econ_retained+' 項':'');
 }
 function econCheck(e){
+  const attempt=e.releaseCheck;
+  if(attempt?.source && Number.isFinite(Date.parse(attempt.at))){
+    const note=attempt.reason==='unavailable'?'暫時讀唔到官方資料':
+      attempt.reason==='period'?'統計期對唔上，暫不採用':
+      e.e==='Pending Home Sales Index'?'未核實全國指數水平，按月變幅另列':'未核實到相符嘅數字';
+    return esc(attempt.source)+' · '+note+' · 上次嘗試 '+hkFmt(attempt.at)+'（香港）';
+  }
   if(!e.checkedAt) return '未有呢項嘅核對時間';
   const checked=Date.parse(e.checkedAt);
   return `${checked>=Date.parse(e.u)?'公布時間後已查，來源仍未有實際值':'公布時間後未再核對'} · 上次核對 ${hkFmt(e.checkedAt)}（香港）`;
@@ -3590,7 +3648,7 @@ function econRows(){
   return E;
 }
 // Scheduled fetches (UTC, Mon–Fri): econ.yml during the US day, then the full build after the close
-const FETCH_UTC=[[12,33],[12,50],[13,33],[13,50],[14,3],[14,50],[15,3],[15,50],[18,3],[18,20],[19,3],[19,20],[22,30]];
+const FETCH_UTC=[[12,33],[12,50],[13,33],[13,50],[14,3],[14,50],[15,3],[15,50],[18,3],[18,20],[19,3],[19,20],[21,50]];
 function nextFetch(){ const now=new Date();
   for(let i=0;i<8;i++) for(const [h,m] of FETCH_UTC){ const t=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+i,h,m), wd=new Date(t).getUTCDay();
     if(wd>=1&&wd<=5&&t>now) return new Date(t).toISOString() } return null }
@@ -4020,8 +4078,9 @@ function jSideFix(rows){ const odd=rows.filter(jSideOdd), box=$('j-sidefix');
       return `<div class="cfbar" style="margin-top:6px"><span><b>${esc(t.sym)}</b> ${t.open} 開倉 · 入場 ${px(t,t.pin)}${t.pout!=null?` · 出場 ${px(t,t.pout)} · 而家計 <span class="${cls(t.pl)}">${usd(t.pl)}</span>，改做 Long 會係 <b class="${cls(c.pl)}">${usd(c.pl)}</b>`:''}</span>
         <button class="tog sm" type="button" data-sfl="${t.id}" aria-pressed="true">我係買入，改做 Long</button><button class="tog sm" type="button" data-sok="${t.id}">我真係沽空，唔使改</button></div>` }).join('');
   const put=async(id,ch,msg)=>{ const t=TR.find(x=>x.id===id); if(!t) return;
-    try{ await DB.put('trades', {...t, ...ch, upd:Date.now()}) }catch(_){ jMsg('儲唔到：網絡有問題，遲啲再試'); return }
-    if(jEdit===id) jReset(); await jReload(); jMsg(msg(t)) };
+    const ctx=account();
+    try{ await ctx.put('trades', {...t, ...ch, upd:Date.now()}) }catch(_){ if(ctx.valid()) jMsg('儲唔到：網絡有問題，遲啲再試'); return }
+    if(jEdit===id) jReset(); await jReload(); if(ctx.valid()) jMsg(msg(t)) };
   box.querySelectorAll('[data-sfl]').forEach(b=>b.onclick=()=>put(b.dataset.sfl,{side:'L'},t=>`${t.sym} 已改做 Long 做多`));
   box.querySelectorAll('[data-sok]').forEach(b=>b.onclick=()=>put(b.dataset.sok,{sideok:true},t=>`${t.sym} 保留 Short，唔會再提`)) }
 // With fills, the entry/exit totals are worked out from them and can't be typed
@@ -4082,7 +4141,7 @@ let journalLoading=true, journalSaving=null;
 function jSaveState(loading=journalLoading){
   journalLoading=loading;
   const button=$('j-save');
-  const reason=AUTH_WAIT||loading?'讀取緊紀錄…':J_ERR?'紀錄未讀到，請先重試':journalSaving?.valid()?'儲存緊…':'';
+  const reason=AUTH_WAIT||loading?'讀取緊紀錄…':DB.readOnly?'測試站 · 雲端唯讀':J_ERR?'紀錄未讀到，請先重試':journalSaving?.valid()?'儲存緊…':'';
   button.disabled=!!reason;
   button.title=reason;
 }
@@ -4419,8 +4478,11 @@ DRAW.journal = () => {
         if(journalSaving===ctx){ journalSaving=null; jSaveState() }
       }
     };
-    $('j-del').onclick=async()=>{ if(!jEdit) return; try{ await account().del('trades', jEdit) }catch(_){ jMsg('刪唔到：網絡有問題，遲啲再試'); return }
-      await jReload(); jReset(); jMsg('已刪除') };
+    $('j-del').onclick=async()=>{ if(!jEdit) return; const ctx=account(), draft=journalDraft();
+      try{ await ctx.del('trades', jEdit) }catch(_){ if(ctx.valid()) jMsg('未能刪除，請核對連線同儲存權限'); return }
+      await jReload(); if(!ctx.valid()) return;
+      if(draft===journalDraft()) jReset();
+      jMsg(J_ERR?'已刪除，但未能重新讀取，請撳重試':'已刪除') };
     $('j-csv').onclick=()=>{ const r2=x=>x==null?null:Math.round(x*100)/100;
       csvDownload(`kcdt-journal-${ymd(nyNow())}.csv`, [['代號','市場','方向','合約月份','合約乘數','開倉日期','開倉時間','平倉日期','平倉時間','入場價','出場價','數量','分批筆數','手續費','成本／名義值','出場金額','淨盈虧','淨盈虧%','計劃風險','R','持倉','開倉時段','策略類型','預計止盈','預計止盈%','預計止損','預計止損%','買入理由','賣出理由','復盤筆記','交易情緒','KCDT ID','時間時區','交易計劃','分批成交 JSON','手動時段'],
         ...TR.map(calc).sort((a,b)=>(a.open+(a.otime||'')).localeCompare(b.open+(b.otime||''))).map(t=>[t.sym,t.fut?'期貨':'股票',SIDE[t.side]||'Long',t.cm,t.fut?t.mult:null,t.open,t.otime,t.close,t.ctime,t.buy,t.sell,t.isPlan?t.qty:t.qIn,(t.fills||[]).length||null,t.fee,r2(t.cost),t.isOpen?null:r2(t.rev),t.isOpen?null:r2(t.pl),t.isOpen?null:r2(t.plp),r2(t.risk),t.R==null?null:r2(t.R),t.holdTxt,t.sess,t.strat,t.tp,r2(t.tpp),t.sl,r2(t.slp),t.why_in,t.why_out,t.review,t.mood,t.id,t.tz||'HK',t.isPlan?1:0,t.fills?.length?JSON.stringify(t.fills):'',(t.manualSession??!!t.osess)?1:0])]) };
@@ -4954,6 +5016,10 @@ function nqLevels(){
     const a=n?.partial?.[key];
     if(!a || !n.gaps?.[key])continue;
     $('nq-levels').insertAdjacentHTML('beforeend',`<p class="small warntxt">${label}只計已取得 ${a.bars} 支線（美東 ${esc(a.start)} 至 ${esc(a.end)}，全段欠 ${n.gaps[key]} 支）· 局部高 / 低 ${f(a.high)} / ${f(a.low)}，未能確認全段高低。</p>`);
+  }
+  if(n?.gaps?.today && !n.vwap15 && n.observed?.vwap>0){
+    const seg=n.observed;
+    $('nq-levels').insertAdjacentHTML('beforeend',`<p class="small warntxt">局部 VWAP ${f(seg.vwap)} · 香港 ${hkFmt(seg.start)} 至 ${hkFmt(n.at)}，只計連續 ${seg.bars} 支 5 分鐘線，未包括開段缺線。</p>`);
   }
   $('nq-levels').innerHTML+=sourceLine(['yahoo'],'延遲最少 15 分鐘 · 隨網站更新，非即時');
 }

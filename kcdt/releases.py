@@ -297,7 +297,7 @@ def read_release(key, day):
 def supplement(rows, now, previous=()):
     def identity(r):
         return tuple(r.get(k) for k in ("d", "e", "u", "per"))
-    saved = {identity(r): r for r in previous if r.get("official") in GROUPS and r.get("a")}
+    saved = {identity(r): r for r in previous if r.get("official") in GROUPS and r.get("a") not in (None, "")}
     jobs = {}
     for row in rows:
         key = OWNER.get(row.get("e"))
@@ -313,26 +313,41 @@ def supplement(rows, now, previous=()):
         old = saved.get(identity(row))
         if old and old["official"] == key and (key in ("CFTC", "DOL") or old.get("ref") == row.get("ref")):
             row.update({k: old.get(k) for k in ("a", "official", "ref", "src", "checkedAt")}, retained=True)
+            row.pop("releaseCheck", None)
         else:
             jobs.setdefault((key, day), []).append(row)
 
     def check(job):
         key, day = job
+        def pending(row, reason):
+            # Attempts must never advance the last verified timestamp.
+            row["releaseCheck"] = dict(source=key, reason=reason, at=now.astimezone(timezone.utc).isoformat())
+            if key == "Baker Hughes":
+                row["src"] = "https://rigcount.bakerhughes.com/na-rig-count"
+            elif key == "NAR":
+                row["src"] = URLS[key]
         try:
             url, results = read_release(key, day)
             for row in jobs[job]:
                 observation = results.get((row["e"], row.get("per") or None))
                 if not observation:
+                    pending(row, "no-match")
                     continue
                 value, ref = observation
                 if ref and key not in ("CFTC", "DOL") and ref != row.get("ref") and not (
                         key in ("KC Fed", "Michigan", "NAR", "Conference Board") and not row.get("ref")):
+                    pending(row, "period")
                     continue
                 row.update(a=value, official=key, src=url, checkedAt=now.astimezone(timezone.utc).isoformat())
                 if ref:
                     row["ref"] = ref
                 row.pop("retained", None)
+                row.pop("releaseCheck", None)
         except Exception as exc:
+            reason = "unavailable" if isinstance(exc, requests.RequestException) else "no-match"
+            for row in jobs[job]:
+                if row.get("a") in (None, ""):
+                    pending(row, reason)
             print("Official release deferred:", key, day, type(exc).__name__)
 
     if jobs:

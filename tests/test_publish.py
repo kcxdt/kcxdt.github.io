@@ -13,6 +13,14 @@ from tests.test_build import _checked_build
 NOW = pd.Timestamp("2026-12-14 20:18", tz=NY)
 
 
+def test_saved_site_has_one_inactive_preview_switch_and_no_access_config():
+    page = site.render({"asof": "2026-12-18", "built": "2026-12-18T22:00Z", "stocks": []})
+    assert page.count("const ACCESS_PREVIEW=false;") == 1
+    assert "const ACCESS_PREVIEW=true;" not in page
+    assert "kcdt-timer.chovy723.workers.dev" in page
+    assert all(key not in page for key in ("ALLOWED_EMAILS", "ACCESS_AUD", "TEAM_DOMAIN"))
+
+
 def prices(n, day="2026-12-14"):
     close = pd.DataFrame([[1.] * 1000, [2.] * n + [None] * (1000-n)],
                          index=pd.to_datetime(["2026-12-11", day]))

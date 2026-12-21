@@ -65,11 +65,19 @@ def snapshot(bars, now):
         return data
 
     opening = midnight + pd.Timedelta(minutes=570)
-    return dict(day=day, previous=prev, last=float(session.Close.iloc[-1]),
+    result = dict(day=day, previous=prev, last=float(session.Close.iloc[-1]),
                 at=(session.index[-1]+pd.Timedelta(minutes=5)).tz_convert("UTC").isoformat(),
                 partial=partial, gaps=gaps, overnight=window("overnight", start, opening), pre=window("pre", midnight+pd.Timedelta(hours=4), opening),
                 today=window("today", start, midnight+pd.Timedelta(hours=17)),
                 prior=window("prior", prior+pd.Timedelta(minutes=570), prior+pd.Timedelta(minutes=close_minute(prev))))
+    # Sometimes a feed starts late (notably Sunday) but is continuous afterwards.
+    # This is a separate, explicitly timed observation, never the full-session VWAP.
+    if (gaps.get("today") and len(session) >= 3 and session.index[0] > start
+            and session.index.equals(pd.date_range(session.index[0], cutoff, freq="5min", inclusive="left"))):
+        segment = window("observed", session.index[0], cutoff)
+        if segment and "vwap" in segment:
+            result["observed"] = dict(start=session.index[0].isoformat(), bars=len(session), vwap=segment["vwap"])
+    return result
 
 
 def complete_bars(bars, minute):
@@ -126,6 +134,8 @@ def fallback_vwap(result, fine, coarse):
     seen = valid_bars(fine.tz_convert(NY))
     seen = seen[(seen.index >= start) & (seen.index < end)].sort_index()
     if (seen.empty or seen.index.has_duplicates or (seen.index.minute % 5 != 0).any()
+            or not seen.index.equals(seen.index.floor("min", ambiguous=False))
+            or "Volume" not in seen or seen.Volume.isna().any()
             or len(seen) + result["gaps"]["today"] != len(index) * 3
             or seen.index[-1] + pd.Timedelta(minutes=5) != end):
         return
@@ -139,6 +149,11 @@ def fallback_vwap(result, fine, coarse):
     if ((totals.High > bars.High) | (totals.Low < bars.Low) | (totals.Volume > bars.Volume)).any():
         return
     if (totals.loc[complete] != bars.loc[complete, totals.columns]).any().any():
+        return
+    # For an incomplete bucket whose final 5m close is available, it must still
+    # agree with the corresponding 15m close, not just lie inside its range.
+    ends = seen.loc[seen.index.minute % 15 == 10, "Close"]
+    if not np.array_equal(ends.to_numpy(), bars.loc[ends.index.floor("15min"), "Close"].to_numpy()):
         return
     if bars.Close.iloc[-1] != result["last"]:
         return
@@ -166,7 +181,12 @@ def confirm_ranges(result, bars, coarse):
         if not group.index.equals(idx):
             continue
         seen = fine[(fine.index >= start) & (fine.index < opening)]
-        if seen.empty:
+        if seen.empty or seen.index.has_duplicates or not seen.index.equals(seen.index.floor("5min")):
+            continue
+        grouped = seen.resample("15min")
+        overlap = grouped.agg(dict(High="max", Low="min", Close="last"))
+        complete = overlap[grouped.Close.count() == 3]
+        if complete.empty or (complete != group.loc[complete.index, complete.columns]).any().any():
             continue
         aligned = group.loc[seen.index.floor("15min")]
         if (seen.High.to_numpy() > aligned.High.to_numpy()).any() or (
@@ -217,6 +237,7 @@ def update(data, now=None, *, previous_url=None):
                     result, bars = candidate, merged
             except Exception as error:
                 print("NQ gap retry deferred:", type(error).__name__)
+        coarse = None
         if result and any(result["gaps"].get(k) for k in ("overnight", "pre", "today")):
             try:
                 coarse = _yf_bars(["NQ=F"], "5d", "15m", True).get("NQ=F")
@@ -225,16 +246,19 @@ def update(data, now=None, *, previous_url=None):
             except Exception as error:
                 print("NQ range check unavailable:", type(error).__name__)
         old = data.get("nq") or {}
-        if result and result["day"] == old.get("day"):
+        unavailable = coarse is None or coarse.empty
+        if unavailable and result and result["day"] == old.get("day"):
             for key in ("overnight", "pre"):
                 if not result.get(key) and (old.get(key) or {}).get("interval") == "15m":
                     seen = result["partial"].get(key)
                     if seen and old[key]["low"] <= seen["low"] <= seen["high"] <= old[key]["high"]:
                         result[key] = old[key]
                         result["partial"].pop(key, None)
-        if (result and result["at"] == old.get("at") and old.get("vwap15")
-                and result["gaps"].get("today") and not result.get("vwap15") and result["last"] == old.get("last")):
-            result["vwap15"] = old["vwap15"]
+        # A matching last price alone cannot revalidate an old estimate after a correction.
+        if (unavailable and result and result["at"] == old.get("at") and old.get("vwap15")
+                and result["gaps"].get("today") and not result.get("vwap15")
+                and result == {k: v for k, v in old.items() if k not in ("revision", "vwap15")}):
+            return
         if result and result["at"] == old.get("at") and any(
                 (old.get(k) or {}).get("vwap") is not None and (result.get(k) or {}).get("vwap") is None
                 for k in ("today", "pre", "prior", "overnight")):
