@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   collect:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KCDT_STANDARD_RUNNER == 'true' && 'ubuntu-latest' || 'ubuntu-slim' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -55,7 +55,7 @@ jobs:
     concurrency:
       group: pages
       queue: max
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KCDT_STANDARD_RUNNER == 'true' && 'ubuntu-latest' || 'ubuntu-slim' }}
     permissions:
       contents: read
       pages: write

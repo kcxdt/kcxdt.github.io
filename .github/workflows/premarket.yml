@@ -112,7 +112,7 @@ jobs:
   report:
     needs: [brief, deploy]
     if: always() && github.ref == 'refs/heads/main' && (needs.brief.result == 'failure' || needs.deploy.result == 'failure')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KCDT_STANDARD_RUNNER == 'true' && 'ubuntu-latest' || 'ubuntu-slim' }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

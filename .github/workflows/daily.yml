@@ -44,10 +44,10 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       # Fundamentals are slow to fetch, so keep them between runs and refresh the stalest each day
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         with:
           path: cache
-          key: fundamentals-${{ github.run_id }}
+          key: fundamentals-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fundamentals-
       # Each day's snapshot is kept on the history branch, so past days show what was known then
       - name: Load past snapshots
@@ -118,6 +118,12 @@ jobs:
         if: github.ref == 'refs/heads/main' && !github.event.repository.private && (steps.build.outputs.run == 'true' || steps.build.outputs.run == 'reuse')
         with:
           path: site
+      # Backup calls that skipped the build must not republish an old fundamentals cache.
+      - uses: actions/cache/save@v5
+        if: github.ref == 'refs/heads/main' && steps.build.outputs.run == 'true'
+        with:
+          path: cache
+          key: fundamentals-${{ github.run_id }}-${{ github.run_attempt }}
   deploy:
     needs: build
     if: github.ref == 'refs/heads/main' && !github.event.repository.private && (needs.build.outputs.run == 'true' || needs.build.outputs.run == 'reuse')
@@ -133,7 +139,7 @@ jobs:
   report:
     needs: [build, deploy]
     if: always() && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KCDT_STANDARD_RUNNER == 'true' && 'ubuntu-latest' || 'ubuntu-slim' }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

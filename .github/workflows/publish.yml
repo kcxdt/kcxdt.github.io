@@ -19,6 +19,9 @@ on:
       - 'kcdt/snapshot_reader.py'
       - 'tests/test_private_site.py'
       - '.github/workflows/daily.yml'
+      - '.github/workflows/econ.yml'
+      - '.github/workflows/premarket.yml'
+      - 'tests/test_backup.mjs'
       - '.github/workflows/publish.yml'
       - 'kcdt/__main__.py'
       - 'kcdt/republish.py'
@@ -34,7 +37,8 @@ concurrency:
 jobs:
   render:
     if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    # Exercise the lightweight runner with real dependencies and a dry run before merge.
+    runs-on: ${{ github.event_name == 'pull_request' && vars.KCDT_STANDARD_RUNNER != 'true' && 'ubuntu-slim' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -45,6 +49,8 @@ jobs:
       - name: Test the build without publishing
         if: github.event_name == 'pull_request'
         run: |
+          gh --version
+          test -f /usr/share/zoneinfo/America/New_York
           pip install pytest
           python -m pytest -q tests
       - uses: actions/cache/restore@v5
