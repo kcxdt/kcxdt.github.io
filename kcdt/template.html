@@ -2777,7 +2777,8 @@ function account(key){
     if(!valid()) throw Error('account changed');
     return value;
   };
-  return {valid,all:c=>run('all',c),patch:db.patch&&((c,id,fields)=>run('patch',c,id,fields)),put:(c,r)=>run('put',c,r),del:(c,id)=>run('del',c,id)};
+  return {valid,all:c=>run('all',c),restore:db.restore&&(rows=>run('restore',rows,valid)),
+    patch:db.patch&&((c,id,fields)=>run('patch',c,id,fields)),put:(c,r)=>run('put',c,r),del:(c,id)=>run('del',c,id)};
 }
 // true until Firebase says whether someone is signed in, so pages say 讀取緊 instead of 呢部機／未有紀錄 for that second
 let AUTH_WAIT = true;
@@ -2871,6 +2872,7 @@ async function initLogin(){
         async all(c){return (await F.getDocsFromServer(col(c))).docs.map(d=>d.data())},
         async get(c,id){const d=await (ACCESS_PREVIEW?F.getDocFromServer:F.getDoc)(F.doc(col(c),id)); return d.exists()?d.data():null},
         async patch(c,id,fields){await F.updateDoc(F.doc(col(c),id),fields)},
+        restore(rows,valid){return restoreGroup(F,fs,col,rows,valid)},
         async put(c,rec){await F.setDoc(F.doc(col(c),rec.id),rec)},
         async del(c,id){await F.deleteDoc(F.doc(col(c),id))}};
       btn.textContent='登出'; btn.title=user.email; $('login-who').textContent=user.email||'';
@@ -3867,15 +3869,98 @@ function jProblem(t){
   }
   return '';
 }
+function backupImage(src){
+  if(typeof src!=='string'||!/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(src)) return false;
+  try{ return atob(src.slice(src.indexOf(',')+1)).length>0 }catch(_){ return false }
+}
 function backupTrades(rows){
   const seen=new Set(), result=[];
   for(const t of rows){
     if(typeof t?.id!=='string'||!t.id||t.id.includes('/')||seen.has(t.id)||jProblem(t)) continue;
+    if(t.shots?.some(src=>!backupImage(src))) continue;
     const standard=JX_MULT[futRoot(t.sym)];
     if(t.mkt==='fut'&&standard&&t.mult!==standard&&!t.multConfirmed) continue;
     seen.add(t.id); result.push(t);
   }
   return result;
+}
+const backupKeys=['trades','presets','watch','playbook','pbimg'];
+function checkCloudBackup(b){
+  for(const key of backupKeys){
+    const rows=b[key], ids=new Set();
+    if(!Array.isArray(rows)||b.counts?.[key]!==rows.length) throw Error('incomplete collection');
+    for(const row of rows){
+      if(typeof row?.id!=='string'||!row.id||row.id.includes('/')||ids.has(row.id)) throw Error('invalid ID');
+      ids.add(row.id);
+    }
+  }
+  if(backupTrades(b.trades).length!==b.trades.length) throw Error('invalid trade');
+  const images=new Set();
+  for(const {id,src} of b.pbimg){
+    if(!jDateOk(id.slice(0,10))||!/^-(pre|res)[1-9]\d*$/.test(id.slice(10))||!backupImage(src)) throw Error('invalid image');
+    images.add(id);
+  }
+  for(const d of b.playbook){
+    if(!jDateOk(d.id)||!Number.isFinite(d.pnl)||!['pre','res','tags'].every(k=>Array.isArray(d[k])&&d[k].every(x=>typeof x==='string')))
+      throw Error('invalid Playbook day');
+    for(const [kind,n] of [['pre',d.np??0],['res',d.nr??0]]){
+      if(!Number.isSafeInteger(n)||n<0||n>images.size) throw Error('invalid screenshot count');
+      for(let i=1;i<=n;i++) if(!images.has(d.id+'-'+kind+i)) throw Error('missing screenshot');
+    }
+  }
+}
+// Hash individual records so a large set of screenshots need not be encoded in one buffer.
+async function backupDigest(b){
+  const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(x)))));
+  const sums=[];
+  for(const key of backupKeys) for(const row of b[key]) sums.push(await hash([key,row]));
+  return (await hash([b.counts,sums])).map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function readBackup(ctx,cloud){
+  const keys=cloud?backupKeys:backupKeys.slice(0,3);
+  const rows=await Promise.all(keys.map(key=>ctx.all(key)));
+  const b={app:'KCDT',v:cloud?3:2,saved:new Date().toISOString()};
+  keys.forEach((key,i)=>{b[key]=rows[i]});
+  if(cloud){
+    b.counts=Object.fromEntries(keys.map(key=>[key,b[key].length]));
+    checkCloudBackup(b);
+    b.digest=await backupDigest(b);
+  }
+  if(!ctx.valid()) throw Error('account changed');
+  return b;
+}
+async function checkImport(b){
+  if(b?.app!=='KCDT'||!Array.isArray(b.trades)) throw Error('invalid backup');
+  if(b.v===3){
+    checkCloudBackup(b);
+    if(b.digest!==await backupDigest(b)) throw Error('backup changed');
+  }else if(![undefined,1,2].includes(b.v)||['playbook','pbimg','counts','digest'].some(k=>k in b)||
+      ['presets','watch'].some(k=>b[k]!=null&&!Array.isArray(b[k]))) throw Error('unsupported backup');
+}
+// A day and its screenshots are one unit. Never combine a different version of a day
+// with older screenshots, even if another device writes after the confirmation dialog.
+function* backupGroups(b){
+  for(const key of ['trades','presets','watch']) for(const row of b[key]) yield [[key,row]];
+  const days=new Map(b.playbook.map(d=>[d.id,[['playbook',d]]]));
+  for(const pic of b.pbimg){
+    const id=pic.id.slice(0,10);
+    if(!days.has(id)) days.set(id,[]);
+    days.get(id).push(['pbimg',pic]);
+  }
+  yield* days.values();
+}
+function restoreGroup(F,fs,col,rows,valid){
+  return F.runTransaction(fs,async tx=>{
+    if(!valid()) throw Error('account changed');
+    const refs=rows.map(([key,row])=>F.doc(col(key),row.id));
+    const docs=await Promise.all(refs.map(ref=>tx.get(ref)));
+    if(!valid()) throw Error('account changed');
+    const sorted=(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v;
+    if(docs.some((d,i)=>d.exists()&&JSON.stringify(d.data(),sorted)!==JSON.stringify(rows[i][1],sorted))) return -1;
+    let n=0;
+    docs.forEach((d,i)=>{if(!d.exists()){tx.set(refs[i],rows[i][1]);n++}});
+    return n;
+  });
 }
 function calc(t){
   const fut=t.mkt==='fut', mult=fut?(t.mult==null?JX_MULT[futRoot(t.sym)]??null:Number.isFinite(t.mult)&&t.mult>0?t.mult:null):1, dir=t.side==='S'?-1:1, {ins,outs}=legs(t), fee=t.fee||0;
@@ -4559,15 +4644,28 @@ DRAW.journal = () => {
     $('j-csv').onclick=()=>{ const r2=x=>x==null?null:Math.round(x*100)/100;
       csvDownload(`kcdt-journal-${ymd(nyNow())}.csv`, [['代號','市場','方向','合約月份','合約乘數','開倉日期','開倉時間','平倉日期','平倉時間','入場價','出場價','數量','分批筆數','手續費','成本／名義值','出場金額','淨盈虧','淨盈虧%','計劃風險','R','持倉','開倉時段','策略類型','預計止盈','預計止盈%','預計止損','預計止損%','買入理由','賣出理由','復盤筆記','交易情緒','KCDT ID','時間時區','交易計劃','分批成交 JSON','手動時段'],
         ...TR.map(calc).sort((a,b)=>(a.open+(a.otime||'')).localeCompare(b.open+(b.otime||''))).map(t=>[t.sym,t.fut?'期貨':'股票',SIDE[t.side]||'Long',t.cm,t.fut?t.mult:null,t.open,t.otime,t.close,t.ctime,t.buy,t.sell,t.isPlan?t.qty:t.qIn,(t.fills||[]).length||null,t.fee,r2(t.cost),t.isOpen?null:r2(t.rev),t.isOpen?null:r2(t.pl),t.isOpen?null:r2(t.plp),r2(t.risk),t.R==null?null:r2(t.R),t.holdTxt,t.sess,t.strat,t.tp,r2(t.tpp),t.sl,r2(t.slp),t.why_in,t.why_out,t.review,t.mood,t.id,t.tz||'HK',t.isPlan?1:0,t.fills?.length?JSON.stringify(t.fills):'',(t.manualSession??!!t.osess)?1:0])]) };
-    $('j-bak').onclick=async()=>{ const ctx=account(); let bak; try{ bak={app:'KCDT',v:2,saved:new Date().toISOString(),trades:await ctx.all('trades'),presets:await ctx.all('presets'),watch:await ctx.all('watch')} }
-      catch(_){ jMsg('備份讀取唔到：網絡有問題，遲啲再試'); return }
-      const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(bak)],{type:'application/json'})); a.download=`kcdt-backup-${ymd(nyNow())}.json`; a.click(); };
+    $('j-bak').onclick=async()=>{
+      if(AUTH_WAIT||journalSaving?.valid()){jMsg('登入或儲存緊，請稍後再備份');return}
+      const ctx=account(), cloud=pbSigned(), button=$('j-bak');
+      button.disabled=true;
+      try{
+        const bak=await readBackup(ctx,cloud);
+        if(!ctx.valid()) return;
+        const a=document.createElement('a'), url=URL.createObjectURL(new Blob([JSON.stringify(bak)],{type:'application/json'}));
+        a.href=url; a.download=`kcdt-${cloud?'':'local-'}backup-${ymd(nyNow())}.json`;
+        try{ a.click() }finally{ setTimeout(()=>URL.revokeObjectURL(url),60000) }
+        jMsg(cloud?`已產生完整備份，包含 ${bak.playbook.length} 日 Playbook、${bak.pbimg.length} 張截圖`:'只備份咗本機紀錄，登入後先可以備份雲端 Playbook 同截圖');
+      }catch(_){ if(ctx.valid()) jMsg('未能產生完整備份，請核對網絡、紀錄同 Playbook 截圖再試') }
+      finally{ button.disabled=false }
+    };
     $('j-imp').onchange=async e=>{ const fl=e.target.files[0]; e.target.value=''; if(!fl) return;
       if(J_ERR||AUTH_WAIT||WL_ERR){ jMsg('紀錄未讀到，請先撳「重試」再匯入'); return }
-      const ctx=account(); let bak; try{ bak=JSON.parse(await fl.text()); if(!ctx.valid()) return }catch(_){ jMsg('呢個唔係 KCDT 備份檔'); return }
-      if(!bak||bak.app!=='KCDT'||!Array.isArray(bak.trades)){ jMsg('呢個唔係 KCDT 備份檔'); return }
-      if(['presets','watch'].some(k=>bak[k]!=null&&!Array.isArray(bak[k]))){jMsg('備份格式有問題');return}
-      const trades=backupTrades(bak.trades), skipped=bak.trades.length-trades.length;
+      if(DB.readOnly||journalSaving?.valid()){jMsg('雲端唯讀或儲存緊，暫時唔可以匯入');return}
+      const ctx=account(); let bak;
+      try{ bak=JSON.parse(await fl.text()); await checkImport(bak); if(!ctx.valid()) return }
+      catch(_){ if(ctx.valid()) jMsg('備份格式有問題、資料不完整或檔案已變更，未有匯入'); return }
+      if(bak.v===3&&!ctx.restore){jMsg('請先登入可寫入嘅雲端帳戶，再匯入完整備份');return}
+      const trades=bak.v===3?bak.trades:backupTrades(bak.trades), skipped=bak.trades.length-trades.length;
       const had=new Set(TR.map(x=>x.id)); let n=0, same=0;
       const add=new Set(trades.filter(t=>t&&t.id&&!had.has(t.id)).map(t=>t.id)).size;
       let P0; try{ P0=await ctx.all('presets') }catch(_){ jMsg('紀錄未讀到，遲啲再試'); return }
@@ -4575,6 +4673,27 @@ DRAW.journal = () => {
             wAdd=new Set((bak.watch||[]).filter(x=>x&&x.id&&!String(x.id).startsWith('_')&&!WL.has(x.id)).map(x=>x.id)).size;
       if(P0.length+pAdd>PRE_MAX||WL.size+wAdd>WL_MAX){ jMsg(`匯入之後選股預設會有 ${P0.length+pAdd} 個（上限 ${PRE_MAX}）、自選股 ${WL.size+wAdd} 隻（上限 ${WL_MAX}），超過上限。請先刪走啲舊嘅。`); return }
       if(had.size+add>J_MAX){ jMsg(`匯入之後會有 ${(had.size+add).toLocaleString('en-US')} 單，超過上限 ${J_MAX.toLocaleString('en-US')} 單。請先刪走啲舊紀錄。`); return }
+      if(!ctx.valid()) return;
+      if(bak.v===3){
+        if(!confirm(`${DB.where}\n備份有 ${trades.length} 單交易、${bak.presets.length} 個預設、${bak.watch.length} 項自選股及設定、${bak.playbook.length} 日 Playbook、${bak.pbimg.length} 張截圖。只補回缺少嘅紀錄，保留現有版本。繼續？`)) return;
+        let conflicts=0, complete=false;
+        $('j-imp').disabled=true;
+        try{
+          for(const group of backupGroups(bak)){
+            const added=await ctx.restore(group);
+            if(added<0) conflicts++; else n+=added;
+          }
+          complete=true;
+        }catch(_){ /* Committed groups remain safe to retry. */ }
+        finally{ $('j-imp').disabled=false }
+        if(!ctx.valid()) return;
+        account('playbook'); PB=null; PBIMG_CLEAR(); if(drawn.playbook) pbDraw();
+        await jReload(); if(!ctx.valid()) return;
+        wlReload(); if(DRAW.screener.done) drawPre();
+        jMsg((complete?'匯入完成':'匯入中斷，可以用同一份備份重試')+`，已新增 ${n} 項，保留現有紀錄`+(conflicts?`，略過 ${conflicts} 組版本衝突嘅資料`:''));
+        return;
+      }
+      if(!confirm('舊版備份只包含交易、選股預設或自選股，同一 ID 會以備份版本覆蓋。繼續匯入？')) return;
       try{ for(const t of trades){ if(had.has(t.id)) same++; await ctx.put('trades',t); n++ }
         for(const p of bak.presets||[]) if(p&&p.id) await ctx.put('presets',p);
         for(const w of bak.watch||[]) if(w&&w.id) await ctx.put('watch',w) }catch(_){ jMsg(`匯入咗 ${n} 單之後儲唔到（空間唔夠？）`); await jReload(); return }
